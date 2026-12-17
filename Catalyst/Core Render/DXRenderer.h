@@ -276,7 +276,8 @@ private:
     Asset* FindAssetBySourcePath(const std::wstring& sourcePath) const;
     Material* FindMaterialByPath(const std::wstring& materialPath) const;
     Texture* FindTextureByPath(const std::wstring& texturePath) const;
-    Asset* ResolveSceneAsset(int assetId, const std::string& assetName, const std::wstring& assetSourcePath);
+    Asset* ResolveSceneAsset(int assetId, const std::string& assetName, const std::wstring& assetSourcePath,
+                             const AssetGuid& assetGuid = {});
     std::wstring GetCachedMaterialPath(const Material* material) const;
     std::wstring GetCachedTexturePath(const Texture* texture) const;
     void CreateDefaultTextures();

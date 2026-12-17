@@ -1,6 +1,8 @@
+#include "PBR.hlsli"
 Texture2D hdrTexture    : register(t0);
 Texture2D shadowMask    : register(t1); // raytraced, r = visibility
 Texture2D reflections   : register(t2); // raytraced, rgb = reflected radiance
+Texture2D indirectTexture : register(t3);
 SamplerState sampl      : register(s0);
 
 // We pack these into strict float4 vectors so HLSL cannot invisibly pad them!
@@ -42,10 +44,9 @@ float4 PSMain(PS_IN input) : SV_TARGET {
     float2 baseUV = clamp(input.uv * uvScale, uvMin, uvMax);
 
     float3 hdrColor = hdrTexture.SampleLevel(sampl, baseUV, 0).rgb;
+    float3 indirectColor = indirectTexture.SampleLevel(sampl, baseUV, 0).rgb;
 
-    // Raytraced shadows and reflections. The shadow term multiplies the lit
-    // colour rather than only its direct component, so it is floored to keep
-    // shadowed surfaces sitting in ambient instead of going black.
+    // Visibility attenuates direct radiance; AO attenuates indirect radiance only.
     if (ppSettings3.z > 0.5f) {
         // The shadow mask is stochastic like the AO channel, so it needs the
         // same treatment: point-sampling it put the raw sampling noise straight
@@ -79,11 +80,13 @@ float4 PSMain(PS_IN input) : SV_TARGET {
                 }
             }
             occlusion /= 25.0f;
-            hdrColor *= lerp(1.0f, occlusion, aoStrength);
+            indirectColor *= lerp(1.0f, occlusion, aoStrength);
         }
 
         hdrColor += reflections.SampleLevel(sampl, baseUV, 0).rgb;
     }
+
+    hdrColor += indirectColor;
 
     // 3. Smooth Single-Pass Bloom Extraction
     float3 bloom = float3(0, 0, 0);
@@ -95,6 +98,7 @@ float4 PSMain(PS_IN input) : SV_TARGET {
         for(int y = -2; y <= 2; y++) {
             float2 offset = float2(x, y) * tex_offset * blurSpread;
             float3 sampleColor = hdrTexture.SampleLevel(sampl, clamp(baseUV + offset, uvMin, uvMax), 0).rgb;
+            sampleColor += indirectTexture.SampleLevel(sampl, clamp(baseUV + offset, uvMin, uvMax), 0).rgb;
             float brightness = max(sampleColor.r, max(sampleColor.g, sampleColor.b));
             float glowAmount = max(0.0, brightness - bloomThreshold);
 
@@ -112,16 +116,5 @@ float4 PSMain(PS_IN input) : SV_TARGET {
     hdrColor *= exposure;
     hdrColor *= colorTint;
 
-    // 5. ACES Filmic Tonemapping
-    float a = 2.51f;
-    float b = 0.03f;
-    float c = 2.43f;
-    float d = 0.59f;
-    float e = 0.14f;
-    float3 mapped = clamp((hdrColor*(a*hdrColor+b))/(hdrColor*(c*hdrColor+d)+e), 0.0, 1.0);
-
-    // 6. Gamma Correction
-    mapped = pow(mapped, float3(1.0/2.2, 1.0/2.2, 1.0/2.2));
-
-    return float4(mapped, 1.0);
+    return float4(DisplayColor(hdrColor), 1.0f);
 }

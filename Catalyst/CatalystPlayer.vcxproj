@@ -170,6 +170,7 @@
     <ClInclude Include="Resources\PrimitiveGenerator.h" />
     <ClInclude Include="Resources\Texture.h" />
     <ClInclude Include="Scene\Asset.h" />
+    <ClInclude Include="Scene\AssetDatabase.h" />
     <ClInclude Include="Scene\Camera.h" />
     <ClInclude Include="Scene\GameObject.h" />
     <ClInclude Include="Scripting\CatalystAPI.h" />
@@ -205,6 +206,7 @@
     <ClCompile Include="Core Render\Passes\RaytracePass.cpp" />
     <ClCompile Include="Core Render\RenderTypes.cpp" />
     <ClCompile Include="..\Lib\Json.cpp" />
+    <ClCompile Include="..\Lib\ProjectFields.cpp" />
     <ClCompile Include="Launcher.cpp" />
     <ClCompile Include="Error Handler\OutputLog.cpp" />
     <ClCompile Include="Physics\PhysicsSystem.cpp" />
@@ -231,6 +233,7 @@
     <ClCompile Include="Resources\PrimitiveGenerator.cpp" />
     <ClCompile Include="Resources\Texture.cpp" />
     <ClCompile Include="Scene\Asset.cpp" />
+    <ClCompile Include="Scene\AssetDatabase.cpp" />
     <ClCompile Include="Scene\Camera.cpp" />
     <ClCompile Include="Scene\GameObject.cpp" />
     <ClCompile Include="Scripting\ScriptModuleHost.cpp" />
@@ -247,6 +250,9 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="Shaders\shadow.hlsl">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="Shaders\PBR.hlsli">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="Shaders\QuantaMesh.hlsl">

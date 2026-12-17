@@ -1,3 +1,4 @@
+#include "PBR.hlsli"
 // Hardware raytracing via DXR 1.1 inline RayQuery.
 //
 // Reads the raster G-buffer (depth + world normal/roughness), traces one shadow
@@ -17,11 +18,12 @@ struct InstanceShading {
 };
 
 // Vertex is { float3 position; float4 color; float2 uv; float3 normal; float3 tangent; }
-static const uint kVertexStride = 60;
-static const uint kVertexNormalOffset = 36;
+static const uint kVertexStride = 32;
+static const uint kVertexNormalOffset = 24;
 
 RaytracingAccelerationStructure Scene    : register(t0);
-Texture2D<float>                Depth    : register(t1);
+Texture2D<float4>               Environment : register(t1);
+SamplerState EnvironmentSampler : register(s0);
 Texture2D<float4>               GBuffer  : register(t2); // xyz: normal*0.5+0.5, w: roughness
 Texture2D<float4>               Positions : register(t3); // xyz: world position, w: 1 where geometry was drawn
 StructuredBuffer<InstanceShading> Instances : register(t4);
@@ -42,6 +44,7 @@ cbuffer RayConstants : register(b0) {
     float4   skyHorizon;         // rgb
     float4   aoParams;           // x: radius, y: sample count, z: strength, w: enabled
     float4   shadowParams;       // x: softness, y: sample count, z: shadows on, w: reflections on
+    float4   lightColor; // rgb: linear tint, w: intensity
 };
 
 // Cheap integer hash, used to decorrelate the ambient-occlusion sample
@@ -89,7 +92,11 @@ float2 VogelDisk(uint sampleIndex, uint sampleCount, float rotation) {
 
 float3 SampleSky(float3 direction) {
     const float t = saturate(direction.y * 0.5f + 0.5f);
-    return lerp(skyHorizon.rgb, skyZenith.rgb, t);
+    float3 tint = lerp(skyHorizon.rgb, skyZenith.rgb, t);
+    if (skyZenith.w < 0.5f) return tint;
+    float2 uv = float2(atan2(direction.z, abs(direction.x) + abs(direction.z) < 1e-6f ? 1e-6f : direction.x) / (2.0f * PI) + 0.5f,
+        acos(clamp(direction.y, -1.0f, 1.0f)) / PI);
+    return max(Environment.SampleLevel(EnvironmentSampler, uv, 0).rgb * tint, 0.0f);
 }
 
 // World position comes straight from the raster pass. Reconstructing it from
@@ -101,24 +108,22 @@ bool LoadWorldPosition(uint2 pixel, out float3 worldPosition) {
     return stored.w > 0.5f; // w == 0 means the raster pass never wrote this pixel
 }
 
-// Interpolates the hit triangle's world-space normal from its three vertices.
+// Decode the actual PackedVertex layout used by Mesh.cpp (SNORM16 octahedral).
+float3 LoadPackedNormal(uint bufferIndex, uint vertexIndex) {
+    uint bits = MeshBuffers[NonUniformResourceIndex(bufferIndex)].Load(vertexIndex * kVertexStride + kVertexNormalOffset);
+    float2 e = max(float2(int(bits << 16) >> 16, int(bits) >> 16) / 32767.0f, -1.0f);
+    float3 n = float3(e, 1.0f - abs(e.x) - abs(e.y));
+    float fold = saturate(-n.z);
+    n.xy += float2(n.x >= 0.0f ? -fold : fold, n.y >= 0.0f ? -fold : fold);
+    return SafeNormalize(n, float3(0, 1, 0));
+}
+
 float3 LoadHitNormal(uint vertexBufferIndex, uint indexBufferIndex, uint primitiveIndex,
-                     float2 barycentrics, float3x4 objectToWorld) {
-    const uint3 indices = MeshBuffers[indexBufferIndex].Load3(primitiveIndex * 12);
-
-    const float3 n0 = asfloat(MeshBuffers[vertexBufferIndex].Load3(indices.x * kVertexStride + kVertexNormalOffset));
-    const float3 n1 = asfloat(MeshBuffers[vertexBufferIndex].Load3(indices.y * kVertexStride + kVertexNormalOffset));
-    const float3 n2 = asfloat(MeshBuffers[vertexBufferIndex].Load3(indices.z * kVertexStride + kVertexNormalOffset));
-
-    // barycentrics give the weights of vertices 1 and 2; vertex 0 takes the rest.
-    const float3 objectNormal = n0 * (1.0f - barycentrics.x - barycentrics.y) +
-                                n1 * barycentrics.x +
-                                n2 * barycentrics.y;
-
-    // Rotate into world space. Uniform-ish scales only, which is what the
-    // instance transforms here are.
-    const float3x3 rotation = float3x3(objectToWorld[0].xyz, objectToWorld[1].xyz, objectToWorld[2].xyz);
-    return normalize(mul(rotation, objectNormal));
+                     float2 barycentrics, float3x4 worldToObject) {
+    uint3 indices = MeshBuffers[NonUniformResourceIndex(indexBufferIndex)].Load3(primitiveIndex * 12);
+    float3 objectNormal = LoadPackedNormal(vertexBufferIndex, indices.x) * (1.0f - barycentrics.x - barycentrics.y) +
+        LoadPackedNormal(vertexBufferIndex, indices.y) * barycentrics.x + LoadPackedNormal(vertexBufferIndex, indices.z) * barycentrics.y;
+    return SafeNormalize(mul(objectNormal, (float3x3)worldToObject), float3(0, 1, 0));
 }
 
 bool TraceOccluded(float3 origin, float3 direction, float minDistance, float maxDistance) {
@@ -131,7 +136,7 @@ bool TraceOccluded(float3 origin, float3 direction, float minDistance, float max
     // Any hit occludes, so the search can stop at the first one.
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
     query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
-    query.Proceed();
+    while (query.Proceed()) {}
     return query.CommittedStatus() != COMMITTED_NOTHING;
 }
 
@@ -196,52 +201,49 @@ void CSMain(uint3 threadId : SV_DispatchThreadID) {
             }
             shadow = float(lit) / float(shadowSamples);
         }
-        shadow *= facing;
+        // No extra cosine term: the BRDF already accounts for surface facing.
     }
     ShadowMask[pixel] = shadow;
 
-    // ---- reflection ray ----------------------------------------------------
-    // Rough surfaces reflect little enough that tracing them is wasted work.
-    float3 reflectedColor = float3(0.0f, 0.0f, 0.0f);
-    const float reflectivity = shadowParams.w > 0.5f
-        ? saturate((1.0f - roughness) * outputSize.w)
-        : 0.0f;
-    if (reflectivity > 0.01f) {
-        const float3 viewDirection      = normalize(worldPosition - cameraPos.xyz);
-        const float3 reflectedDirection = normalize(reflect(viewDirection, normal));
-
-        RayDesc ray;
-        ray.Origin    = worldPosition + normal * surfaceBias;
-        ray.Direction = reflectedDirection;
-        ray.TMin      = surfaceBias;
-        ray.TMax      = outputSize.z;
-
-        RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
-        query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
-        query.Proceed();
-
-        if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-            const InstanceShading hit = Instances[query.CommittedInstanceID()];
-            const float3 hitPosition = ray.Origin + reflectedDirection * query.CommittedRayT();
-            const float3 hitNormal   = LoadHitNormal(hit.vertexBufferIndex, hit.indexBufferIndex,
-                                                     query.CommittedPrimitiveIndex(),
-                                                     query.CommittedTriangleBarycentrics(),
-                                                     query.CommittedObjectToWorld3x4());
-
-            // Shade the reflected surface the same way the raster pass shades a
-            // primary hit, including a second ray so reflections carry shadows.
-            const float  hitNDotL   = saturate(dot(hitNormal, toLight));
-            const bool   hitShadowed = hitNDotL <= 0.0f ||
-                                       TraceOccluded(hitPosition + hitNormal * surfaceBias, toLight,
-                                                     surfaceBias, 1e4f);
-            const float3 hitAmbient = hit.baseColor * 0.2f;
-            const float3 hitDiffuse = hit.baseColor * hitNDotL * (hitShadowed ? 0.0f : 1.0f);
-            reflectedColor = hitAmbient + hitDiffuse;
-        } else {
-            reflectedColor = SampleSky(reflectedDirection);
+    // ---- reflection radiance: GGX importance samples with Fresnel weighting --
+    float3 reflectedColor = 0.0f;
+    float blend = shadowParams.w > 0.5f ? (1.0f - roughness) * saturate(outputSize.w) : 0.0f;
+    if (blend > 0.0f) {
+        float3 v = SafeNormalize(cameraPos.xyz - worldPosition, normal);
+        float NoV = max(saturate(dot(normal, v)), 1e-4f);
+        float3 f0 = UnpackSurfaceF0(Positions.Load(int3(pixel, 0)).w);
+        const uint reflectionSamples = 4;
+        [loop] for (uint i = 0; i < reflectionSamples; ++i) {
+            float3 h = SampleGGX(Hammersley(i, reflectionSamples), roughness, normal);
+            float3 l = reflect(-v, h);
+            float NoL = saturate(dot(normal, l));
+            if (NoL <= 0.0f) continue;
+            RayDesc ray;
+            ray.Origin = worldPosition + normal * surfaceBias;
+            ray.Direction = l;
+            ray.TMin = surfaceBias;
+            ray.TMax = outputSize.z;
+            RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+            query.TraceRayInline(Scene, RAY_FLAG_NONE, 0xFF, ray);
+            while (query.Proceed()) {}
+            float3 radiance = SampleSky(l);
+            if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+                InstanceShading hit = Instances[query.CommittedInstanceID()];
+                float3 hitPosition = ray.Origin + l * query.CommittedRayT();
+                float3 hitNormal = LoadHitNormal(hit.vertexBufferIndex, hit.indexBufferIndex,
+                    query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedWorldToObject3x4());
+                if (dot(hitNormal, -l) < 0.0f) hitNormal = -hitNormal;
+                bool blocked = TraceOccluded(hitPosition + hitNormal * surfaceBias, toLight, surfaceBias, 1e4f);
+                radiance = DirectBRDF(hitNormal, -l, toLight, hit.baseColor, saturate(hit.reflectivity), 0.5f) *
+                    lightColor.rgb * lightColor.w * (blocked ? 0.0f : 1.0f);
+                radiance += hit.baseColor * (1.0f - saturate(hit.reflectivity)) * SampleSky(hitNormal);
+            }
+            float NoH = max(saturate(dot(normal, h)), 1e-4f);
+            float VoH = max(saturate(dot(v, h)), 1e-4f);
+            reflectedColor += radiance * FresnelSchlick(VoH, f0) *
+                (4.0f * VisibilitySmith(NoV, NoL, roughness) * NoL * VoH / NoH);
         }
-
-        reflectedColor *= reflectivity;
+        reflectedColor *= blend / float(reflectionSamples);
     }
 
     // ---- ambient occlusion -------------------------------------------------

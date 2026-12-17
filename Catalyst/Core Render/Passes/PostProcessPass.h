@@ -18,6 +18,7 @@ public:
     void Clear(ID3D12GraphicsCommandList* commandList);
     
     D3D12_CPU_DESCRIPTOR_HANDLE GetRTV() { return m_hdrRtvHeap->GetCPUDescriptorHandleForHeapStart(); }
+    D3D12_CPU_DESCRIPTOR_HANDLE GetIndirectRTV() const { return m_indirectRtv; }
     ID3D12Resource* GetRenderTarget() { return m_hdrRenderTarget.Get(); }
 
     // width/height describe the HDR target; sceneWidth/sceneHeight describe the
@@ -31,6 +32,8 @@ public:
 
 private:
     ComPtr<ID3D12Resource> m_hdrRenderTarget;
+    ComPtr<ID3D12Resource> m_indirectTarget;
+    D3D12_CPU_DESCRIPTOR_HANDLE m_indirectRtv = {};
     ComPtr<ID3D12DescriptorHeap> m_hdrRtvHeap;
     ComPtr<ID3D12DescriptorHeap> m_hdrSrvHeap;
     ComPtr<ID3D12RootSignature> m_postProcessRootSignature;

@@ -53,6 +53,8 @@ public:
         DirectX::XMFLOAT3 lightDirection = {0.0f, -1.0f, 0.0f};
         DirectX::XMFLOAT3 skyZenith      = {0.55f, 0.72f, 0.95f};
         DirectX::XMFLOAT3 skyHorizon     = {0.85f, 0.89f, 0.95f};
+        DirectX::XMFLOAT3 lightColor = {1, 1, 1};
+        float lightIntensity = 1.0f;
         float surfaceBias          = 0.02f;
         float reflectionDistance   = 250.0f;
         float reflectionIntensity  = 0.6f;
@@ -69,7 +71,7 @@ public:
     // depthBuffer must already be readable by a shader; the caller owns its
     // state transitions because the depth target belongs to the renderer.
     void Render(ID3D12GraphicsCommandList* commandList, ID3D12Device* device, const Camera& camera,
-                ID3D12Resource* depthBuffer, int width, int height, const TraceParams& params, UINT frameIndex);
+                ID3D12Resource* depthBuffer, int width, int height, const TraceParams& params, UINT frameIndex, ID3D12Resource* environment = nullptr);
 
     ID3D12Resource* GetShadowMask() const { return m_shadowMask.Get(); }
     ID3D12Resource* GetReflections() const { return m_reflections.Get(); }

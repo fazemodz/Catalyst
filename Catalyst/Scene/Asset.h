@@ -2,13 +2,18 @@
 #include <string>
 #include <vector>
 
+#include "AssetDatabase.h"
+
 class Mesh;
 class Texture;
 
 enum class AssetType { Mesh, TextureHDR };
 
 struct Asset {
+    // Runtime handle only. Built-in primitives use fixed ids 0-3; everything
+    // backed by a file is identified on disk by `guid` (see AssetDatabase).
     int id = -1;
+    AssetGuid guid;
     std::string name;
     std::string sourcePath;
     

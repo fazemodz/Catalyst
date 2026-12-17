@@ -24,7 +24,7 @@ public:
                 DirectX::XMMATRIX lightSpaceMatrix, DirectX::XMFLOAT3 activeLightDir, float activeIntensity, Texture* activeSkybox,
                 ID3D12DescriptorHeap* bindlessHeap, UINT srvDescriptorSize, UINT frameIndex, bool writeGBuffer,
                 Texture* texWhite, Texture* texNormal, Texture* texBlack,
-                Mesh* defaultSphereMesh); 
+                Mesh* defaultSphereMesh, bool hdrTarget = false);
 
 private:
     ComPtr<ID3D12RootSignature> m_computeRootSignature;
@@ -32,6 +32,7 @@ private:
     ComPtr<ID3D12CommandSignature> m_commandSignature;
     ComPtr<ID3D12RootSignature> m_quantaRootSignature;
     ComPtr<ID3D12PipelineState> m_quantaPipelineState;
+    ComPtr<ID3D12PipelineState> m_quantaPipelineStateHdr;
     ComPtr<ID3D12PipelineState> m_quantaPipelineStateGBuffer;
 
     ComPtr<ID3D12Resource> m_globalCB[kFrameCount];
@@ -49,6 +50,13 @@ private:
     void CreateComputeBuffers(ID3D12Device* device);
 
 public:
+    uint32_t m_environmentIndex = UINT32_MAX;
+    float m_environmentMaxMip = 0.0f;
+    DirectX::XMFLOAT4 m_lightColor = {1, 1, 1, 1};
+    DirectX::XMFLOAT4 m_skyZenith = {1, 1, 1, 1};
+    DirectX::XMFLOAT4 m_skyHorizon = {1, 1, 1, 1};
+    bool m_raytracedShadows = false;
+    float m_raytracedReflectionBlend = 0.0f;
     // Screen-space error budget, in pixels, that the cluster LOD cut is allowed
     // to introduce. Lower means more triangles and a sharper silhouette.
     float m_lodErrorThreshold = 1.0f;

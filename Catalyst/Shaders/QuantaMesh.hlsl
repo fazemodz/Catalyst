@@ -1,3 +1,4 @@
+#include "PBR.hlsli"
 // ==========================================
 // QUANTA MESH SHADER
 // ==========================================
@@ -10,6 +11,10 @@ cbuffer GlobalBufferData : register(b0) {
     float3 cameraPos;
     float padding;
     float4 shadowParams;   // x: uv texel, y: world texel, z: enabled, w: spare
+    float4 lightColor;
+    float4 skyZenith;
+    float4 skyHorizon;
+    float4 environmentParams;
 };
 
 cbuffer MaterialConstants : register(b1) {
@@ -28,26 +33,29 @@ cbuffer InstanceData : register(b2) {
 };
 
 struct ObjectData {
-    float4x4 worldMatrix;        
-    float4 colorOverride;        
-    float3 center;               
-    float radius;                
-    uint indexCount;             
-    uint startIndexLocation;     
-    int baseVertexLocation;      
+    float4x4 worldMatrix;
+    float4 colorOverride;
+    float3 center;
+    float radius;
+    uint indexCount;
+    uint startIndexLocation;
+    int baseVertexLocation;
     uint albedoIndex;
     uint normalIndex;
     uint metallicIndex;
     uint roughnessIndex;
     float roughnessScale;
     uint debugMeshletSize;
-    uint padding[3];
+    float metallicScale;
+    uint aoIndex;
+    uint padding;
 };
 
 StructuredBuffer<ObjectData> ObjectBuffer : register(t0);
 Texture2D BindlessTextures[1024] : register(t0, space1);
 Texture2D ShadowMap : register(t7);
 SamplerState LinearSampler : register(s0);
+SamplerState EnvironmentSampler : register(s2);
 // Comparison sampler: the hardware does the depth test and bilinear-filters the
 // result, so one tap already returns a 2x2 average rather than a hard bit.
 SamplerComparisonState ShadowSampler : register(s1);
@@ -76,25 +84,29 @@ struct PS_IN {
     float2 uv : TEXCOORD;
     float3 normal : NORMAL;
     float3 tangent : TANGENT;
-    uint instanceID : BLENDINDICES; 
+    nointerpolation uint instanceID : BLENDINDICES;
 };
 
 PS_IN VSMain(VS_IN input) {
     PS_IN output;
-    
+
     ObjectData obj = ObjectBuffer[globalInstanceID & 0xFFFFu];
-    
+
     float4 worldPos = mul(float4(input.pos, 1.0f), obj.worldMatrix);
     output.pos = mul(worldPos, viewProj);
     output.worldPos = worldPos;
-    
+
     output.color = obj.colorOverride * materialColor;
     output.uv = input.uv;
-    output.normal = mul(OctahedralDecode(input.normal), (float3x3)obj.worldMatrix);
+    // Cofactor matrix gives inverse-transpose without a matrix inverse per vertex.
+    float3x3 m = (float3x3)obj.worldMatrix;
+    float3x3 cofactors = float3x3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+    float determinantSign = dot(m[0], cofactors[0]) < 0.0f ? -1.0f : 1.0f;
+    output.normal = SafeNormalize(mul(OctahedralDecode(input.normal), cofactors) * determinantSign, float3(0, 1, 0));
     output.tangent = mul(OctahedralDecode(input.tangent), (float3x3)obj.worldMatrix);
-    
+
     output.instanceID = globalInstanceID;
-    
+
     return output;
 }
 
@@ -146,8 +158,9 @@ float ShadowCalculation(float3 worldPos, float3 normal) {
 // G-buffer PSO variants.
 struct PS_OUT {
     float4 color     : SV_TARGET0;
-    float4 gbuffer   : SV_TARGET1; // xyz: world normal * 0.5 + 0.5, w: roughness
-    float4 worldPos  : SV_TARGET2; // xyz: world position (full float precision)
+    float4 indirect  : SV_TARGET1;
+    float4 gbuffer   : SV_TARGET2; // xyz: world normal * 0.5 + 0.5, w: roughness
+    float4 worldPos  : SV_TARGET3; // xyz: world position (full float precision)
 };
 
 // Cheap integer hash spread over the colour wheel so neighbouring meshlets
@@ -162,47 +175,80 @@ float3 MeshletDebugColor(uint meshletIndex) {
     return saturate(0.55f + 0.45f * cos(6.2831853f * hue + phase));
 }
 
+float3 SampleEnvironment(float3 direction, float mip) {
+    float3 tint = lerp(skyHorizon.rgb, skyZenith.rgb, saturate(direction.y * 0.5f + 0.5f));
+    if (environmentParams.x < 0.0f) return max(tint, 0.0f);
+    float2 uv = float2(atan2(direction.z, abs(direction.x) + abs(direction.z) < 1e-6f ? 1e-6f : direction.x) / (2.0f * PI) + 0.5f,
+                       acos(clamp(direction.y, -1.0f, 1.0f)) / PI);
+    return max(BindlessTextures[(uint)environmentParams.x].SampleLevel(EnvironmentSampler, uv,
+        clamp(mip, 0.0f, environmentParams.y)).rgb * tint, 0.0f);
+}
+
+float3 EnvironmentLighting(float3 n, float3 v, float3 baseColor, float metallic, float roughness) {
+    float3 f0 = lerp(0.04f.xxx, baseColor, metallic);
+    float NoV = max(saturate(dot(n, v)), 1e-4f);
+    float3 diffuse = 0.0f;
+    float3 specular = 0.0f;
+    const uint samples = 16;
+    // Integrate the actual environment, using mip filtering to control variance.
+    [loop] for (uint i = 0; i < samples; ++i) {
+        float2 xi = Hammersley(i, samples);
+        float phi = 2.0f * PI * xi.y;
+        float3 l = ToWorld(float3(sqrt(xi.x) * cos(phi), sqrt(xi.x) * sin(phi), sqrt(1.0f - xi.x)), n);
+        float3 h = SafeNormalize(v + l, n);
+        diffuse += SampleEnvironment(l, max(environmentParams.y - 3.0f, 0.0f)) *
+            (1.0f - FresnelSchlick(dot(v, h), f0)) * (1.0f - metallic) * baseColor;
+
+        h = SampleGGX(xi, roughness, n);
+        l = reflect(-v, h);
+        float NoL = saturate(dot(n, l));
+        float NoH = max(saturate(dot(n, h)), 1e-4f);
+        float VoH = max(saturate(dot(v, h)), 1e-4f);
+        if (NoL > 0.0f) {
+            float pdf = DistributionGGX(NoH, roughness) * NoH / (4.0f * VoH);
+            // Approximate equirectangular texel solid angle; poles are clamped by the sampler.
+            float resolution = exp2(environmentParams.y);
+            float mip = 0.5f * log2(max(resolution * resolution / (float(samples) * pdf * 4.0f * PI), 1.0f));
+            float weight = 4.0f * VisibilitySmith(NoV, NoL, roughness) * NoL * VoH / NoH;
+            specular += SampleEnvironment(l, mip) * FresnelSchlick(VoH, f0) * weight;
+        }
+    }
+    float rayBlend = saturate(environmentParams.w) * (1.0f - roughness);
+    return (diffuse + specular * (1.0f - rayBlend)) / float(samples);
+}
+
 PS_OUT PSMain(PS_IN input, uint primitiveId : SV_PrimitiveID) {
     ObjectData obj = ObjectBuffer[input.instanceID & 0xFFFFu];
-    float4 albedo = BindlessTextures[obj.albedoIndex].Sample(LinearSampler, input.uv) * input.color;
-    float3 tangent = normalize(input.tangent);
-    float3 normal = normalize(input.normal);
-    tangent = normalize(tangent - normal * dot(tangent, normal));
-    float3 bitangent = normalize(cross(normal, tangent));
-
+    float4 albedo = BindlessTextures[obj.albedoIndex].Sample(LinearSampler, input.uv);
+    albedo.rgb = SRGBToLinear(albedo.rgb) * input.color.rgb;
+    albedo.a *= input.color.a;
+    float3 normal = SafeNormalize(input.normal, float3(0, 1, 0));
+    float3 tangent = SafeNormalize(input.tangent - normal * dot(input.tangent, normal), ToWorld(float3(1, 0, 0), normal));
+    float3 bitangent = cross(normal, tangent);
+    // Recover mirrored UV handedness; the packed mesh format has no tangent.w.
+    float3 dpdx = ddx(input.worldPos.xyz), dpdy = ddy(input.worldPos.xyz);
+    float2 duvdx = ddx(input.uv), duvdy = ddy(input.uv);
+    float uvDet = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
+    float3 uvBitangent = (dpdy * duvdx.x - dpdx * duvdy.x) * (uvDet < 0.0f ? -1.0f : 1.0f);
+    if (abs(uvDet) > 1e-8f && dot(bitangent, uvBitangent) < 0.0f) bitangent = -bitangent;
     float3 sampledNormal = BindlessTextures[obj.normalIndex].Sample(LinearSampler, input.uv).xyz * 2.0f - 1.0f;
-    float3x3 tbn = float3x3(tangent, bitangent, normal);
-    float3 shadingNormal = normalize(mul(sampledNormal, tbn));
-
-    // Objects carry a roughness scale so a surface can be made reflective
-    // without authoring a roughness texture for it.
-    float roughnessValue = saturate(BindlessTextures[obj.roughnessIndex].Sample(LinearSampler, input.uv).r * obj.roughnessScale);
-    float diff = max(dot(shadingNormal, -lightDir), 0.0);
-    float shadow = ShadowCalculation(input.worldPos.xyz, normal);
-    float3 ambient = float3(0.2, 0.2, 0.2) * albedo.rgb;
-    float3 diffuse = diff * albedo.rgb * lightIntensity * shadow;
-
-    float3 viewDir = normalize(cameraPos - input.worldPos.xyz);
-    float3 halfVector = normalize(viewDir - lightDir);
-    float specPower = lerp(64.0f, 8.0f, roughnessValue);
-    float specStrength = (1.0f - roughnessValue) * 0.35f;
-    float specular = pow(max(dot(shadingNormal, halfVector), 0.0f), specPower) * specStrength;
-
-    float3 finalColor = ambient + diffuse + specular * lightIntensity * shadow;
-
-    // Virtualised-geometry debug view. Every cluster is now its own indirect
-    // draw, so SV_PrimitiveID restarts at zero for each one and cannot name the
-    // cluster; the cull shader packs the cluster index into the draw id instead.
+    float3 shadingNormal = SafeNormalize(mul(sampledNormal, float3x3(tangent, bitangent, normal)), normal);
+    float roughnessValue = clamp(BindlessTextures[obj.roughnessIndex].Sample(LinearSampler, input.uv).r * obj.roughnessScale, 0.045f, 1.0f);
+    float metallicValue = saturate(BindlessTextures[obj.metallicIndex].Sample(LinearSampler, input.uv).r * obj.metallicScale);
+    float ao = saturate(BindlessTextures[obj.aoIndex].Sample(LinearSampler, input.uv).r);
+    float3 viewDir = SafeNormalize(cameraPos - input.worldPos.xyz, shadingNormal);
+    float diff = saturate(dot(shadingNormal, -lightDir));
+    float3 direct = DirectBRDF(shadingNormal, viewDir, -lightDir, albedo.rgb, metallicValue, roughnessValue) *
+        max(lightIntensity, 0.0f) * lightColor.rgb * ShadowCalculation(input.worldPos.xyz, normal);
+    float3 indirect = EnvironmentLighting(shadingNormal, viewDir, albedo.rgb, metallicValue, roughnessValue) * ao;
     if (obj.debugMeshletSize > 0) {
-        const uint meshletIndex = input.instanceID >> 16;
-        finalColor = MeshletDebugColor(meshletIndex) * (0.45f + 0.55f * saturate(diff));
+        direct = MeshletDebugColor(input.instanceID >> 16) * (0.45f + 0.55f * diff);
+        indirect = 0.0f;
     }
-
     PS_OUT output;
-    output.color   = float4(finalColor, albedo.a);
-    output.gbuffer = float4(normalize(shadingNormal) * 0.5f + 0.5f, roughnessValue);
-    // Written rather than reconstructed from depth: with a 0.1..5000 depth range
-    // the reconstruction error dwarfs any usable ray bias.
-    output.worldPos = float4(input.worldPos.xyz, 1.0f);
+    output.color = float4(environmentParams.z > 0.5f ? direct : DisplayColor(direct + indirect), albedo.a);
+    output.indirect = float4(indirect, 1.0f);
+    output.gbuffer = float4(shadingNormal * 0.5f + 0.5f, roughnessValue);
+    output.worldPos = float4(input.worldPos.xyz, PackSurfaceF0(lerp(0.04f.xxx, albedo.rgb, metallicValue)));
     return output;
 }

@@ -71,6 +71,7 @@ add_executable(Catalyst WIN32
 
     # Scene
     Scene/Asset.cpp
+    Scene/AssetDatabase.cpp
     Scene/Camera.cpp
     Scene/GameObject.cpp
 
@@ -165,6 +166,7 @@ add_custom_command(TARGET Catalyst POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/postprocess.hlsl"
         "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/shadow.hlsl"
         "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/QuantaMesh.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/PBR.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/UI.hlsl"
         "${CMAKE_CURRENT_SOURCE_DIR}/Shaders/QuantaCull.hlsl"
         "$<TARGET_FILE_DIR:Catalyst>/Shaders"

@@ -171,6 +171,8 @@ struct EditorUIState {
     std::wstring materialEditorPath = L"";
     std::string materialEditorTitle = "";
     std::string materialEditorSearch = "";
+    float materialEditorDetailsScroll = 0.0f;
+    float materialEditorDetailsHeight = 1200.0f;
     bool materialEditorSearchActive = false;
     int materialEditorPreviewMesh = 0;
     float materialEditorYaw = 0.65f;

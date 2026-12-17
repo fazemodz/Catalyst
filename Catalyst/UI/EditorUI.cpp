@@ -364,7 +364,11 @@ bool DeleteBrowserEntry(const std::wstring& targetPath, bool isFolder) {
             return false;
         }
 
-        return isFolder ? (fs::remove_all(target) > 0) : fs::remove(target);
+        const bool deleted = isFolder ? (fs::remove_all(target) > 0) : fs::remove(target);
+        if (deleted) {
+            AssetDatabase::Get().OnPathDeleted(target.wstring(), isFolder);
+        }
+        return deleted;
     } catch (...) {
         return false;
     }
@@ -476,6 +480,7 @@ bool RenameBrowserEntry(const std::wstring& sourcePath, const std::string& reque
         }
 
         fs::rename(source, target);
+        AssetDatabase::Get().OnPathMoved(source.wstring(), target.wstring());
         if (renamedPath) {
             *renamedPath = target.wstring();
         }
@@ -529,6 +534,7 @@ bool MoveBrowserEntry(const std::wstring& sourcePath, const std::wstring& target
         }
 
         fs::rename(source, target);
+        AssetDatabase::Get().OnPathMoved(source.wstring(), target.wstring());
         if (movedPath) {
             *movedPath = target.wstring();
         }

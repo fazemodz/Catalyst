@@ -1,6 +1,7 @@
 #include "Material.h"
 #include "Json.h"
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <regex>
 #include <sstream>
@@ -100,6 +101,44 @@ std::string NormalizeLinkedPath(const std::string& path) {
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
     return normalized;
 }
+
+// Points `linkedPath` at wherever the texture with `guid` lives now, relative
+// to the material's folder. Leaves the path alone if the GUID is unknown.
+void RelinkByGuid(const AssetGuid& guid, const fs::path& materialFolder, std::string& linkedPath) {
+    if (!guid.IsValid()) {
+        return;
+    }
+    const std::wstring currentPath = AssetDatabase::Get().PathForGuid(guid);
+    if (currentPath.empty()) {
+        return;
+    }
+    try {
+        std::error_code ec;
+        const fs::path relative = fs::relative(fs::path(currentPath), materialFolder, ec);
+        if (!ec && !relative.empty()) {
+            linkedPath = relative.generic_string();
+        }
+    } catch (...) {
+        // Unrepresentable in the narrow path string; keep the stored path.
+    }
+}
+
+// GUID to save for a linked texture: looked up from the path when the file is
+// in the project, otherwise whatever was loaded, so a GUID is never dropped
+// just because the texture is missing right now.
+std::string LinkedTextureGuid(const std::string& linkedPath, const AssetGuid& loadedGuid, const fs::path& materialFolder) {
+    if (linkedPath.empty()) {
+        return "";
+    }
+    AssetGuid guid;
+    try {
+        const fs::path linked(linkedPath);
+        const fs::path resolved = linked.is_absolute() ? linked : materialFolder / linked;
+        guid = AssetDatabase::Get().GuidForPath(resolved.lexically_normal().wstring());
+    } catch (...) {
+    }
+    return (guid.IsValid() ? guid : loadedGuid).ToString();
+}
 }
 
 bool Material::LoadFromFile(const std::wstring& filepath) {
@@ -109,9 +148,17 @@ bool Material::LoadFromFile(const std::wstring& filepath) {
     albedoPath.clear();
     normalPath.clear();
     roughnessPath.clear();
+    metallicPath.clear();
+    albedoGuid = {};
+    normalGuid = {};
+    roughnessGuid = {};
+    metallicGuid = {};
+    metallicFactor = 0.0f;
+    roughnessFactor = 1.0f;
     albedoTexture = nullptr;
     normalTexture = nullptr;
     roughnessTexture = nullptr;
+    metallicTexture = nullptr;
 
     std::ifstream file(fs::path(filepath), std::ios::binary);
     if (!file.is_open()) {
@@ -119,6 +166,14 @@ bool Material::LoadFromFile(const std::wstring& filepath) {
     }
 
     std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    Json::Value root;
+    if (!Json::Parser(content).Parse(root) || root.type != Json::ValueType::Object) return false;
+    auto factor = [&](const char* key, float fallback) {
+        float value = Json::GetNumber(root, key, fallback);
+        return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : fallback;
+    };
+    metallicFactor = factor("metallicFactor", 0.0f);
+    roughnessFactor = factor("roughnessFactor", 1.0f);
     DirectX::XMFLOAT4 parsedBaseColor;
     if (ExtractJsonFloat4(content, "baseColor", parsedBaseColor) ||
         ExtractJsonFloat4(content, "color", parsedBaseColor)) {
@@ -127,6 +182,17 @@ bool Material::LoadFromFile(const std::wstring& filepath) {
     albedoPath = NormalizeLinkedPath(ExtractJsonString(content, "albedo"));
     normalPath = NormalizeLinkedPath(ExtractJsonString(content, "normal"));
     roughnessPath = NormalizeLinkedPath(ExtractJsonString(content, "roughness"));
+    metallicPath = NormalizeLinkedPath(ExtractJsonString(content, "metallic"));
+
+    albedoGuid = AssetGuid::Parse(ExtractJsonString(content, "albedoGuid"));
+    normalGuid = AssetGuid::Parse(ExtractJsonString(content, "normalGuid"));
+    roughnessGuid = AssetGuid::Parse(ExtractJsonString(content, "roughnessGuid"));
+    metallicGuid = AssetGuid::Parse(ExtractJsonString(content, "metallicGuid"));
+    const fs::path materialFolder = fs::path(filepath).parent_path();
+    RelinkByGuid(albedoGuid, materialFolder, albedoPath);
+    RelinkByGuid(normalGuid, materialFolder, normalPath);
+    RelinkByGuid(roughnessGuid, materialFolder, roughnessPath);
+    RelinkByGuid(metallicGuid, materialFolder, metallicPath);
 
     std::error_code ec;
     lastWriteTime = fs::last_write_time(filepath, ec);
@@ -148,15 +214,24 @@ bool Material::SaveToFile(const std::wstring& filepath) const {
 
     file << "{\n";
     file << "  \"type\": \"CatalystMaterial\",\n";
-    file << "  \"version\": 2,\n";
+    file << "  \"version\": 4,\n";
     file << "  \"baseColor\": [" << baseColor.x << ", " << baseColor.y << ", " << baseColor.z << ", " << baseColor.w << "],\n";
+    file << "  \"metallicFactor\": " << metallicFactor << ",\n";
+    file << "  \"roughnessFactor\": " << roughnessFactor << ",\n";
     file << "  \"textures\": {\n";
     file << "    \"albedo\": \"" << Json::Escape(NormalizeLinkedPath(albedoPath)) << "\",\n";
     file << "    \"normal\": \"" << Json::Escape(NormalizeLinkedPath(normalPath)) << "\",\n";
-    file << "    \"roughness\": \"" << Json::Escape(NormalizeLinkedPath(roughnessPath)) << "\"\n";
+    file << "    \"metallic\": \"" << Json::Escape(NormalizeLinkedPath(metallicPath)) << "\",\n";
+    file << "    \"roughness\": \"" << Json::Escape(NormalizeLinkedPath(roughnessPath)) << "\",\n";
+    const fs::path materialFolder = fs::path(filepath).parent_path();
+    file << "    \"albedoGuid\": \"" << LinkedTextureGuid(albedoPath, albedoGuid, materialFolder) << "\",\n";
+    file << "    \"normalGuid\": \"" << LinkedTextureGuid(normalPath, normalGuid, materialFolder) << "\",\n";
+    file << "    \"metallicGuid\": \"" << LinkedTextureGuid(metallicPath, metallicGuid, materialFolder) << "\",\n";
+    file << "    \"roughnessGuid\": \"" << LinkedTextureGuid(roughnessPath, roughnessGuid, materialFolder) << "\"\n";
     file << "  }\n";
     file << "}\n";
-    return true;
+    file.flush();
+    return file.good();
 }
 
 std::wstring Material::ResolveLinkedTexturePath(const std::string& linkedPath) const {

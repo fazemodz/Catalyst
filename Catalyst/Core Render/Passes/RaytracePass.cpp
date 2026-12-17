@@ -5,6 +5,7 @@
 #include <filesystem>
 
 #include "Common.h"
+#include "Material.h"
 #include "../ShaderCompiler.h"
 
 using namespace DirectX;
@@ -26,7 +27,7 @@ constexpr UINT kDescriptorCount   = kDescriptorFixedCount + kMaxGeometryMeshes *
 
 // invViewProj (16) + cameraPos (4) + lightDir/bias (4) + outputSize/params (4)
 // + skyZenith (4) + skyHorizon (4) + aoParams (4)
-constexpr UINT kRootConstantCount = 44;   // + aoParams + shadowParams float4s
+constexpr UINT kRootConstantCount = 48;   // + aoParams + shadowParams float4s
 
 D3D12_RESOURCE_BARRIER TransitionBarrier(ID3D12Resource* resource,
                                          D3D12_RESOURCE_STATES before,
@@ -140,6 +141,14 @@ bool RaytracePass::CreatePipeline(ID3D12Device* device) {
     D3D12_ROOT_SIGNATURE_DESC rootDesc = {};
     rootDesc.NumParameters = _countof(rootParams);
     rootDesc.pParameters   = rootParams;
+    D3D12_STATIC_SAMPLER_DESC environmentSampler = {};
+    environmentSampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    environmentSampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    environmentSampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    environmentSampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    environmentSampler.MaxLOD = D3D12_FLOAT32_MAX;
+    rootDesc.NumStaticSamplers = 1;
+    rootDesc.pStaticSamplers = &environmentSampler;
 
     ComPtr<ID3DBlob> signature, error;
     if (FAILED(D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &signature, &error))) {
@@ -299,6 +308,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE RaytracePass::GetPositionRTV() const {
 }
 
 void RaytracePass::BeginGBuffer(ID3D12GraphicsCommandList* commandList) {
+    m_tracedThisFrame = false;
     if (!m_available || !m_gbuffer) {
         return;
     }
@@ -503,7 +513,12 @@ void RaytracePass::BuildAccelerationStructures(ID3D12GraphicsCommandList* comman
         const auto cachedBlas = m_blasCache.find(mesh);
         InstanceShading entry = {};
         entry.baseColor    = {object.color.x, object.color.y, object.color.z};
-        entry.reflectivity = 1.0f;
+        if (object.assignedMaterial) {
+            entry.baseColor.x *= object.assignedMaterial->baseColor.x;
+            entry.baseColor.y *= object.assignedMaterial->baseColor.y;
+            entry.baseColor.z *= object.assignedMaterial->baseColor.z;
+        }
+        entry.reflectivity = object.assignedMaterial ? object.assignedMaterial->metallicFactor : (object.asset ? object.asset->metallicFactor : 0.0f);
         entry.vertexBufferIndex = (cachedBlas != m_blasCache.end()) ? cachedBlas->second.vertexBufferIndex : 0;
         entry.indexBufferIndex  = (cachedBlas != m_blasCache.end()) ? cachedBlas->second.indexBufferIndex : 0;
         shading.push_back(entry);
@@ -562,7 +577,7 @@ void RaytracePass::BuildAccelerationStructures(ID3D12GraphicsCommandList* comman
 }
 
 void RaytracePass::Render(ID3D12GraphicsCommandList* commandList, ID3D12Device* device, const Camera& camera,
-                          ID3D12Resource* depthBuffer, int width, int height, const TraceParams& params, UINT frameIndex) {
+                          ID3D12Resource* depthBuffer, int width, int height, const TraceParams& params, UINT frameIndex, ID3D12Resource* environment) {
     m_tracedThisFrame = false;
     m_activeFrame = frameIndex % kFrameCount;
     if (!m_available || m_instanceCount == 0 || !m_tlas[m_activeFrame] || depthBuffer == nullptr ||
@@ -573,11 +588,11 @@ void RaytracePass::Render(ID3D12GraphicsCommandList* commandList, ID3D12Device* 
     // The depth SRV is refreshed every frame: the renderer recreates the depth
     // buffer on resize, so the descriptor cannot be cached across resizes.
     D3D12_SHADER_RESOURCE_VIEW_DESC depthSrv = {};
-    depthSrv.Format                  = DXGI_FORMAT_R32_FLOAT;
+    depthSrv.Format                  = environment ? environment->GetDesc().Format : DXGI_FORMAT_R32G32B32A32_FLOAT;
     depthSrv.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
     depthSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    depthSrv.Texture2D.MipLevels     = 1;
-    device->CreateShaderResourceView(depthBuffer, &depthSrv, m_viewHeap->GetCPUDescriptorHandleForHeapStart());
+    depthSrv.Texture2D.MipLevels     = environment ? environment->GetDesc().MipLevels : 1;
+    device->CreateShaderResourceView(environment, &depthSrv, m_viewHeap->GetCPUDescriptorHandleForHeapStart());
 
     if (m_outputsAreSrv) {
         const D3D12_RESOURCE_BARRIER toUav[2] = {
@@ -620,35 +635,39 @@ void RaytracePass::Render(ID3D12GraphicsCommandList* commandList, ID3D12Device* 
     constants[20] = lightDirection.x;
     constants[21] = lightDirection.y;
     constants[22] = lightDirection.z;
-    constants[23] = params.surfaceBias;
+    constants[23] = std::clamp(params.surfaceBias, 0.0001f, 1.0f);
 
     constants[24] = static_cast<float>(width);
     constants[25] = static_cast<float>(height);
     constants[26] = (std::max)(1.0f, params.reflectionDistance);
-    constants[27] = params.reflectionIntensity;
+    constants[27] = std::clamp(params.reflectionIntensity, 0.0f, 1.0f);
 
     constants[28] = params.skyZenith.x;
     constants[29] = params.skyZenith.y;
     constants[30] = params.skyZenith.z;
-    constants[31] = 0.0f;
+    constants[31] = environment ? 1.0f : 0.0f;
 
     constants[32] = params.skyHorizon.x;
     constants[33] = params.skyHorizon.y;
     constants[34] = params.skyHorizon.z;
-    constants[35] = 0.0f;
+    constants[35] = environment ? float(environment->GetDesc().MipLevels - 1) : 0.0f;
 
-    constants[36] = (std::max)(0.01f, params.aoRadius);
-    constants[37] = (std::max)(1.0f, params.aoSamples);
+    constants[36] = (std::max)(constants[23] * 2.0f, params.aoRadius);
+    constants[37] = std::clamp(params.aoSamples, 1.0f, 64.0f);
     constants[38] = params.aoStrength;
     constants[39] = params.aoEnabled ? 1.0f : 0.0f;
     m_lastAoSamples = static_cast<UINT>(constants[37]);
 
     constants[40] = (std::max)(0.0f, params.shadowSoftness);
-    constants[41] = (std::max)(1.0f, params.shadowSamples);
+    constants[41] = std::clamp(params.shadowSamples, 1.0f, 64.0f);
     constants[42] = params.shadowsEnabled ? 1.0f : 0.0f;
     constants[43] = params.reflectionsEnabled ? 1.0f : 0.0f;
     m_lastShadowSamples = static_cast<UINT>(constants[41]);
 
+    constants[44] = params.lightColor.x;
+    constants[45] = params.lightColor.y;
+    constants[46] = params.lightColor.z;
+    constants[47] = (std::max)(0.0f, params.lightIntensity);
     commandList->SetComputeRoot32BitConstants(0, kRootConstantCount, constants, 0);
     commandList->SetComputeRootShaderResourceView(1, m_tlas[m_activeFrame]->GetGPUVirtualAddress());
     commandList->SetComputeRootShaderResourceView(2, m_instanceShading[m_activeFrame]->GetGPUVirtualAddress());

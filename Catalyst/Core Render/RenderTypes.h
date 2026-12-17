@@ -35,7 +35,9 @@ struct ObjectData {
     uint32_t roughnessIndex;
     float roughnessScale;   // multiplies the sampled roughness; 1 = fully rough
     uint32_t debugMeshletSize;  // triangles per meshlet, or 0 for normal shading
-    uint32_t padding[3];
+    float metallicScale;
+    uint32_t aoIndex;
+    uint32_t padding;
 };
 
 // Material-specific data (The "Unreal-style" property block)
@@ -65,7 +67,15 @@ struct GlobalBufferData {
     // z: 1 when a shadow map is bound, 0 to skip sampling entirely.
     // w: spare.
     DirectX::XMFLOAT4 shadowParams;
+    DirectX::XMFLOAT4 lightColor;
+    DirectX::XMFLOAT4 skyZenith;
+    DirectX::XMFLOAT4 skyHorizon;
+    // x: HDR descriptor (-1 for gradient), y: max mip, z: HDR output, w: DXR reflection blend
+    DirectX::XMFLOAT4 environmentParams;
 };
+
+static_assert(sizeof(ObjectData) == 144, "ObjectData must match both Quanta shaders");
+static_assert(sizeof(GlobalBufferData) == 240, "GlobalBufferData must match QuantaMesh.hlsl");
 
 // The exact structure DirectX 12 expects inside an ExecuteIndirect buffer
 struct DrawIndexedArgs {

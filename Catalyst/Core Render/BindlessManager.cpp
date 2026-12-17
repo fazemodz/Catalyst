@@ -41,7 +41,7 @@ int BindlessManager::AddTexture(ID3D12Device* device,
     defaultDesc.Format = texture->GetDesc().Format;
     defaultDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     defaultDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    defaultDesc.Texture2D.MipLevels = 1;
+    defaultDesc.Texture2D.MipLevels = texture->GetDesc().MipLevels;
 
     device->CreateShaderResourceView(texture, &defaultDesc, handle);
     return static_cast<int>(slot);

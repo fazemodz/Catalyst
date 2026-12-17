@@ -13,35 +13,35 @@ cbuffer Constants : register(b0) {
 
 cbuffer SkyTextureConstants : register(b1) {
     uint hdrIndex;
+    uint hdrTarget;
 };
 
 Texture2D<float4> bindlessTextures[1024] : register(t0, space1);
 SamplerState linearWrapSampler : register(s0);
 
-struct VSInput { 
-    float3 pos : POSITION; 
+struct VSInput {
+    float3 pos : POSITION;
     float4 color : COLOR;
     float2 uv : TEXCOORD;
     float3 norm : NORMAL;
     float3 tangent : TANGENT;
 };
 
-struct PSInput { 
-    float4 pos : SV_POSITION; 
-    float3 localPos : TEXCOORD; 
+struct PSInput {
+    float4 pos : SV_POSITION;
+    float3 localPos : TEXCOORD;
 };
 
 PSInput VSMain(VSInput input) {
     PSInput output;
     output.localPos = input.pos;
-    
+
     // Scale up massively to bypass the near clipping plane
-    float3 massivePos = input.pos * 4000.0f; 
+    float3 massivePos = input.pos * 4000.0f;
     float4 clipPos = mul(float4(massivePos, 1.0f), viewProj);
-    
+
     output.pos = clipPos;
-    // Push Z to the absolute limit without triggering hardware clipping cull
-    output.pos.z = output.pos.w * 0.99999f; 
+    output.pos.z = output.pos.w;
     return output;
 }
 
@@ -61,6 +61,8 @@ float4 PSMain(PSInput input) : SV_TARGET {
     uv.y = acos(clamp(dir.y, -1.0f, 1.0f)) * INV_PI;
 
     float3 hdrColor = bindlessTextures[hdrIndex].Sample(linearWrapSampler, uv).rgb;
+    hdrColor *= gradientColor;
+    if (hdrTarget != 0) return float4(hdrColor, 1.0f);
     float3 mappedColor = hdrColor / (hdrColor + 1.0f);
     mappedColor = pow(saturate(mappedColor), 1.0f / 2.2f);
     return float4(mappedColor, 1.0f);
@@ -69,7 +71,7 @@ float4 PSMain(PSInput input) : SV_TARGET {
 
 void SkyboxPass::Initialize(ID3D12Device* device) {
     D3D12_ROOT_PARAMETER rootParams[3] = {};
-    
+
     // Parameter 0: ViewProj Matrix + Zenith/Horizon colors
     rootParams[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rootParams[0].Constants.ShaderRegister = 0;
@@ -81,7 +83,7 @@ void SkyboxPass::Initialize(ID3D12Device* device) {
     rootParams[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rootParams[1].Constants.ShaderRegister = 1;
     rootParams[1].Constants.RegisterSpace = 0;
-    rootParams[1].Constants.Num32BitValues = 1;
+    rootParams[1].Constants.Num32BitValues = 2;
     rootParams[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_DESCRIPTOR_RANGE bindlessRange = {};
@@ -126,7 +128,7 @@ void SkyboxPass::Initialize(ID3D12Device* device) {
     Microsoft::WRL::ComPtr<ID3DBlob> vs, ps;
     HRESULT hrVS = D3DCompile(skyboxShader, strlen(skyboxShader), nullptr, nullptr, nullptr, "VSMain", "vs_5_1", 0, 0, &vs, &error);
     if (FAILED(hrVS)) ThrowIfFailed(hrVS, error ? (char*)error->GetBufferPointer() : "Skybox VS compile failed");
-    
+
     HRESULT hrPS = D3DCompile(skyboxShader, strlen(skyboxShader), nullptr, nullptr, nullptr, "PSMain", "ps_5_1", 0, 0, &ps, &error);
     if (FAILED(hrPS)) ThrowIfFailed(hrPS, error ? (char*)error->GetBufferPointer() : "Skybox PS compile failed");
 
@@ -140,7 +142,7 @@ void SkyboxPass::Initialize(ID3D12Device* device) {
 
     D3D12_RASTERIZER_DESC rasterDesc = {};
     rasterDesc.FillMode = D3D12_FILL_MODE_SOLID;
-    rasterDesc.CullMode = D3D12_CULL_MODE_NONE; 
+    rasterDesc.CullMode = D3D12_CULL_MODE_NONE;
     rasterDesc.FrontCounterClockwise = FALSE;
     rasterDesc.DepthBias = D3D12_DEFAULT_DEPTH_BIAS;
     rasterDesc.DepthBiasClamp = D3D12_DEFAULT_DEPTH_BIAS_CLAMP;
@@ -167,13 +169,13 @@ void SkyboxPass::Initialize(ID3D12Device* device) {
 
     D3D12_DEPTH_STENCIL_DESC dsDesc = {};
     dsDesc.DepthEnable = TRUE;
-    dsDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO; 
-    dsDesc.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL; 
+    dsDesc.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    dsDesc.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
     dsDesc.StencilEnable = FALSE;
     dsDesc.StencilReadMask = D3D12_DEFAULT_STENCIL_READ_MASK;
     dsDesc.StencilWriteMask = D3D12_DEFAULT_STENCIL_WRITE_MASK;
-    const D3D12_DEPTH_STENCILOP_DESC defaultStencilOp = { 
-        D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS 
+    const D3D12_DEPTH_STENCILOP_DESC defaultStencilOp = {
+        D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS
     };
     dsDesc.FrontFace = defaultStencilOp;
     dsDesc.BackFace = defaultStencilOp;
@@ -201,9 +203,7 @@ void SkyboxPass::Initialize(ID3D12Device* device) {
     // R8G8B8A8 back buffer.
     D3D12_GRAPHICS_PIPELINE_STATE_DESC psoHdrDesc = psoDesc;
     psoHdrDesc.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    if (FAILED(device->CreateGraphicsPipelineState(&psoHdrDesc, IID_PPV_ARGS(&m_psoHdr)))) {
-        m_psoHdr.Reset();
-    }
+    ThrowIfFailed(device->CreateGraphicsPipelineState(&psoHdrDesc, IID_PPV_ARGS(&m_psoHdr)), "Skybox HDR pipeline creation failed");
 }
 
 void SkyboxPass::LoadHDR(ID3D12Device* device, ID3D12GraphicsCommandList* cmdList, const wchar_t* filename) {
@@ -218,27 +218,32 @@ void SkyboxPass::LoadHDR(ID3D12Device* device, ID3D12GraphicsCommandList* cmdLis
     if (FAILED(DirectX::LoadFromHDRFile(filename, nullptr, image))) {
         return;
     }
-    
-    const DirectX::Image* img = image.GetImage(0, 0, 0);
+
+    DirectX::ScratchImage mipChain;
+    ThrowIfFailed(DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(),
+        DirectX::TEX_FILTER_DEFAULT, 0, mipChain), "HDR mip generation failed");
+    const DirectX::Image* img = mipChain.GetImage(0, 0, 0);
+    const UINT mipCount = static_cast<UINT>(mipChain.GetMetadata().mipLevels);
 
     D3D12_RESOURCE_DESC texDesc = {};
     texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     texDesc.Width = img->width;
     texDesc.Height = static_cast<UINT>(img->height);
     texDesc.DepthOrArraySize = 1;
-    texDesc.MipLevels = 1;
+    texDesc.MipLevels = static_cast<UINT16>(mipCount);
     texDesc.Format = img->format;
     texDesc.SampleDesc.Count = 1;
     texDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
 
     D3D12_HEAP_PROPERTIES defaultHeap = {};
     defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
-    device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&m_skyTexture));
+    ThrowIfFailed(device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&m_skyTexture)));
 
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout;
-    UINT numRows;
-    UINT64 rowSizeInBytes, totalBytes;
-    device->GetCopyableFootprints(&texDesc, 0, 1, 0, &layout, &numRows, &rowSizeInBytes, &totalBytes);
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts(mipCount);
+    std::vector<UINT> rows(mipCount);
+    std::vector<UINT64> rowSizes(mipCount);
+    UINT64 totalBytes = 0;
+    device->GetCopyableFootprints(&texDesc, 0, mipCount, 0, layouts.data(), rows.data(), rowSizes.data(), &totalBytes);
 
     D3D12_HEAP_PROPERTIES uploadHeap = {};
     uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
@@ -252,32 +257,36 @@ void SkyboxPass::LoadHDR(ID3D12Device* device, ID3D12GraphicsCommandList* cmdLis
     bufferDesc.SampleDesc.Count = 1;
     bufferDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
-    device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&m_skyUpload));
-
-    uint8_t* pData;
-    m_skyUpload->Map(0, nullptr, (void**)&pData);
-    for (UINT y = 0; y < numRows; ++y) {
-        memcpy(pData + layout.Offset + y * layout.Footprint.RowPitch, img->pixels + y * img->rowPitch, rowSizeInBytes);
+    ThrowIfFailed(device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &bufferDesc,
+        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&m_skyUpload)));
+    uint8_t* pData = nullptr;
+    ThrowIfFailed(m_skyUpload->Map(0, nullptr, (void**)&pData));
+    for (UINT mip = 0; mip < mipCount; ++mip) {
+        const auto* level = mipChain.GetImage(mip, 0, 0);
+        for (UINT y = 0; y < rows[mip]; ++y) {
+            memcpy(pData + layouts[mip].Offset + size_t(y) * layouts[mip].Footprint.RowPitch,
+                level->pixels + size_t(y) * level->rowPitch, static_cast<size_t>(rowSizes[mip]));
+        }
     }
     m_skyUpload->Unmap(0, nullptr);
-
-    D3D12_TEXTURE_COPY_LOCATION dst = {};
-    dst.pResource = m_skyTexture.Get();
-    dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dst.SubresourceIndex = 0;
-
-    D3D12_TEXTURE_COPY_LOCATION src = {};
-    src.pResource = m_skyUpload.Get();
-    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    src.PlacedFootprint = layout;
-
-    cmdList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    for (UINT mip = 0; mip < mipCount; ++mip) {
+        D3D12_TEXTURE_COPY_LOCATION dst = {};
+        dst.pResource = m_skyTexture.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.SubresourceIndex = mip;
+        D3D12_TEXTURE_COPY_LOCATION src = {};
+        src.pResource = m_skyUpload.Get();
+        src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src.PlacedFootprint = layouts[mip];
+        cmdList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
 
     D3D12_RESOURCE_BARRIER barrier = {};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition.pResource = m_skyTexture.Get();
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     cmdList->ResourceBarrier(1, &barrier);
 }
 
@@ -288,7 +297,7 @@ void SkyboxPass::Render(ID3D12GraphicsCommandList* cmdList, ID3D12Device* device
     cmdList->SetGraphicsRootSignature(m_rootSignature.Get());
 
     DirectX::XMMATRIX view = camera.GetViewMatrix();
-    view.r[3] = DirectX::XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f); 
+    view.r[3] = DirectX::XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f);
     DirectX::XMMATRIX proj = camera.GetProjectionMatrix();
     DirectX::XMFLOAT4X4 viewProj;
     DirectX::XMStoreFloat4x4(&viewProj, DirectX::XMMatrixTranspose(view * proj));
@@ -300,7 +309,8 @@ void SkyboxPass::Render(ID3D12GraphicsCommandList* cmdList, ID3D12Device* device
     } constants = { viewProj, zenithColor, horizonColor };
 
     cmdList->SetGraphicsRoot32BitConstants(0, 24, &constants, 0);
-    cmdList->SetGraphicsRoot32BitConstants(1, 1, &hdrIndex, 0);
+    const uint32_t textureConstants[2] = {hdrIndex, hdrTarget ? 1u : 0u};
+    cmdList->SetGraphicsRoot32BitConstants(1, 2, textureConstants, 0);
     if (bindlessHeap) {
         cmdList->SetGraphicsRootDescriptorTable(2, bindlessHeap->GetGPUDescriptorHandleForHeapStart());
     }

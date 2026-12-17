@@ -1197,6 +1197,9 @@ void EditorUI::DrawEditor(DXRenderer* renderer, float w, float h, float topH, fl
             if (MatchesDeletedRoot(material->ResolveLinkedTexturePath(material->normalPath))) {
                 material->normalTexture = nullptr;
             }
+            if (MatchesDeletedRoot(material->ResolveLinkedTexturePath(material->metallicPath))) {
+                material->metallicTexture = nullptr;
+            }
             if (MatchesDeletedRoot(material->ResolveLinkedTexturePath(material->roughnessPath))) {
                 material->roughnessTexture = nullptr;
             }

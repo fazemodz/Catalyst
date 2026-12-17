@@ -125,7 +125,7 @@ void QuantaMeshPass::CreatePipelines(ID3D12Device* device) {
     if(FAILED(hr)) ThrowIfFailed(hr, rsErr ? (char*)rsErr->GetBufferPointer() : "Compute RS Serialize Failed");
     hr = device->CreateRootSignature(0, csig->GetBufferPointer(), csig->GetBufferSize(), IID_PPV_ARGS(&m_computeRootSignature));
     ThrowIfFailed(hr, "Compute root signature creation failed");
-    
+
     D3D12_COMPUTE_PIPELINE_STATE_DESC cpso = {}; cpso.pRootSignature = m_computeRootSignature.Get(); cpso.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
     hr = device->CreateComputePipelineState(&cpso, IID_PPV_ARGS(&m_computePipelineState));
     ThrowIfFailed(hr, "Compute pipeline creation failed");
@@ -148,18 +148,18 @@ void QuantaMeshPass::CreatePipelines(ID3D12Device* device) {
         { "NORMAL",   0, DXGI_FORMAT_R16G16_SNORM,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "TANGENT",  0, DXGI_FORMAT_R16G16_SNORM,    0, 28, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }
     };
-    
-    D3D12_ROOT_PARAMETER rpQ[6] = {}; 
+
+    D3D12_ROOT_PARAMETER rpQ[6] = {};
     rpQ[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; rpQ[0].Descriptor.ShaderRegister = 0; rpQ[0].Descriptor.RegisterSpace = 0; rpQ[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     rpQ[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; rpQ[1].Descriptor.ShaderRegister = 1; rpQ[1].Descriptor.RegisterSpace = 0; rpQ[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     rpQ[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; rpQ[2].Descriptor.ShaderRegister = 0; rpQ[2].Descriptor.RegisterSpace = 0; rpQ[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    
+
     D3D12_DESCRIPTOR_RANGE bindlessRange = {}; bindlessRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; bindlessRange.NumDescriptors = 1024; bindlessRange.BaseShaderRegister = 0; bindlessRange.RegisterSpace = 1; bindlessRange.OffsetInDescriptorsFromTableStart = 0;
     rpQ[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; rpQ[3].DescriptorTable.NumDescriptorRanges = 1; rpQ[3].DescriptorTable.pDescriptorRanges = &bindlessRange; rpQ[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_DESCRIPTOR_RANGE shadowRange = {}; shadowRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; shadowRange.NumDescriptors = 1; shadowRange.BaseShaderRegister = 7; shadowRange.RegisterSpace = 0; shadowRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
     rpQ[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; rpQ[4].DescriptorTable.NumDescriptorRanges = 1; rpQ[4].DescriptorTable.pDescriptorRanges = &shadowRange; rpQ[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    
+
     // ⚡ INJECTING THE PER-OBJECT ID HERE
     rpQ[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rpQ[5].Constants.ShaderRegister = 2; // b2
@@ -167,74 +167,81 @@ void QuantaMeshPass::CreatePipelines(ID3D12Device* device) {
     rpQ[5].Constants.Num32BitValues = 1;
     rpQ[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 
-    D3D12_STATIC_SAMPLER_DESC samplers[2] = {}; 
+    D3D12_STATIC_SAMPLER_DESC samplers[3] = {};
     samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP; samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP; samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP; samplers[0].ShaderRegister = 0; samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     samplers[1].Filter = D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR; samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER; samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER; samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER; samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL; samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE; samplers[1].ShaderRegister = 1; samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
-    D3D12_ROOT_SIGNATURE_DESC rsDescQ = {}; rsDescQ.NumParameters = 6; rsDescQ.pParameters = rpQ; rsDescQ.NumStaticSamplers = 2; rsDescQ.pStaticSamplers = samplers; rsDescQ.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
-    ComPtr<ID3DBlob> sigQ; hr = D3D12SerializeRootSignature(&rsDescQ, D3D_ROOT_SIGNATURE_VERSION_1, &sigQ, &rsErr); 
+    samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
+    samplers[2] = samplers[0];
+    samplers[2].ShaderRegister = 2;
+    samplers[2].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+
+    D3D12_ROOT_SIGNATURE_DESC rsDescQ = {}; rsDescQ.NumParameters = 6; rsDescQ.pParameters = rpQ; rsDescQ.NumStaticSamplers = 3; rsDescQ.pStaticSamplers = samplers; rsDescQ.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+    ComPtr<ID3DBlob> sigQ; hr = D3D12SerializeRootSignature(&rsDescQ, D3D_ROOT_SIGNATURE_VERSION_1, &sigQ, &rsErr);
     if(FAILED(hr)) ThrowIfFailed(hr, rsErr ? (char*)rsErr->GetBufferPointer() : "Quanta RS Serialize Failed");
     hr = device->CreateRootSignature(0, sigQ->GetBufferPointer(), sigQ->GetBufferSize(), IID_PPV_ARGS(&m_quantaRootSignature));
     ThrowIfFailed(hr, "Quanta root signature creation failed");
-    
-    D3D12_INDIRECT_ARGUMENT_DESC argDesc[2] = {}; 
+
+    D3D12_INDIRECT_ARGUMENT_DESC argDesc[2] = {};
     argDesc[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
     argDesc[0].Constant.RootParameterIndex = 5;
     argDesc[0].Constant.DestOffsetIn32BitValues = 0;
     argDesc[0].Constant.Num32BitValuesToSet = 1;
     argDesc[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
-    
-    D3D12_COMMAND_SIGNATURE_DESC csDesc = {}; 
-    csDesc.NumArgumentDescs = 2; 
-    csDesc.pArgumentDescs = argDesc; 
-    csDesc.ByteStride = 24; 
-    
+
+    D3D12_COMMAND_SIGNATURE_DESC csDesc = {};
+    csDesc.NumArgumentDescs = 2;
+    csDesc.pArgumentDescs = argDesc;
+    csDesc.ByteStride = 24;
+
     // Pass the Quanta Root Sig to bind the constant!
     ThrowIfFailed(device->CreateCommandSignature(&csDesc, m_quantaRootSignature.Get(), IID_PPV_ARGS(&m_commandSignature)));
 
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC psoQ = {}; 
-    psoQ.InputLayout = { layout, 5 }; psoQ.pRootSignature = m_quantaRootSignature.Get(); psoQ.VS = { vs->GetBufferPointer(), vs->GetBufferSize() }; psoQ.PS = { ps->GetBufferPointer(), ps->GetBufferSize() }; 
-    
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC psoQ = {};
+    psoQ.InputLayout = { layout, 5 }; psoQ.pRootSignature = m_quantaRootSignature.Get(); psoQ.VS = { vs->GetBufferPointer(), vs->GetBufferSize() }; psoQ.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+
     D3D12_BLEND_DESC quantaBlend = defaultBlend; quantaBlend.RenderTarget[0].BlendEnable = FALSE; quantaBlend.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     psoQ.BlendState = quantaBlend; psoQ.RasterizerState = defaultRasterizer; psoQ.DepthStencilState = defaultDepthStencil;
-    psoQ.DSVFormat = DXGI_FORMAT_D32_FLOAT; psoQ.SampleMask = UINT_MAX; psoQ.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; 
-    psoQ.NumRenderTargets = 1; psoQ.SampleDesc.Count = 1; psoQ.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM; 
+    psoQ.DSVFormat = DXGI_FORMAT_D32_FLOAT; psoQ.SampleMask = UINT_MAX; psoQ.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    psoQ.NumRenderTargets = 1; psoQ.SampleDesc.Count = 1; psoQ.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     hr = device->CreateGraphicsPipelineState(&psoQ, IID_PPV_ARGS(&m_quantaPipelineState));
 
-    // Variant used by the main scene pass: it renders into the HDR target and
-    // additionally fills the raytracing G-buffer.
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC psoGBuffer = psoQ;
-    psoGBuffer.NumRenderTargets = 3;
-    psoGBuffer.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    psoGBuffer.RTVFormats[1] = DXGI_FORMAT_R8G8B8A8_UNORM;
-    psoGBuffer.RTVFormats[2] = DXGI_FORMAT_R32G32B32A32_FLOAT;
-    // RenderTarget[1..2] are zero-initialised, which means a write mask of 0 -
-    // the G-buffer would be silently masked off. Match target 0.
-    psoGBuffer.BlendState.RenderTarget[1] = psoGBuffer.BlendState.RenderTarget[0];
-    psoGBuffer.BlendState.RenderTarget[2] = psoGBuffer.BlendState.RenderTarget[0];
-    const HRESULT gbufferPsoResult =
-        device->CreateGraphicsPipelineState(&psoGBuffer, IID_PPV_ARGS(&m_quantaPipelineStateGBuffer));
-    if (FAILED(gbufferPsoResult)) {
-        m_quantaPipelineStateGBuffer.Reset(); // fall back to the colour-only pipeline
-    }
     ThrowIfFailed(hr, "Quanta graphics pipeline creation failed");
+    // Main scene keeps direct and indirect radiance separate even without DXR.
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC psoHdr = psoQ;
+    psoHdr.NumRenderTargets = 2;
+    psoHdr.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    psoHdr.RTVFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    ThrowIfFailed(device->CreateGraphicsPipelineState(&psoHdr, IID_PPV_ARGS(&m_quantaPipelineStateHdr)),
+                  "Quanta HDR pipeline creation failed");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC psoGBuffer = psoHdr;
+    psoGBuffer.NumRenderTargets = 4;
+    psoGBuffer.RTVFormats[2] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    psoGBuffer.RTVFormats[3] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    ThrowIfFailed(device->CreateGraphicsPipelineState(&psoGBuffer, IID_PPV_ARGS(&m_quantaPipelineStateGBuffer)),
+                  "Quanta G-buffer pipeline creation failed");
 }
 
-void QuantaMeshPass::Render(ID3D12GraphicsCommandList* commandList, ID3D12Device* device, const std::vector<GameObject>& gameObjects, const Camera& camera, int width, int height, DirectX::XMMATRIX lightSpaceMatrix, DirectX::XMFLOAT3 activeLightDir, float activeIntensity, Texture* activeSkybox, ID3D12DescriptorHeap* bindlessHeap, UINT srvDescriptorSize, UINT frameIndex, bool writeGBuffer, Texture* texWhite, Texture* texNormal, Texture* texBlack, Mesh* defaultSphereMesh)
+void QuantaMeshPass::Render(ID3D12GraphicsCommandList* commandList, ID3D12Device* device, const std::vector<GameObject>& gameObjects, const Camera& camera, int width, int height, DirectX::XMMATRIX lightSpaceMatrix, DirectX::XMFLOAT3 activeLightDir, float activeIntensity, Texture* activeSkybox, ID3D12DescriptorHeap* bindlessHeap, UINT srvDescriptorSize, UINT frameIndex, bool writeGBuffer, Texture* texWhite, Texture* texNormal, Texture* texBlack, Mesh* defaultSphereMesh, bool hdrTarget)
 {
     using namespace DirectX;
     frameIndex = frameIndex % kFrameCount;
     ID3D12PipelineState* meshPipeline =
-        (writeGBuffer && m_quantaPipelineStateGBuffer) ? m_quantaPipelineStateGBuffer.Get() : m_quantaPipelineState.Get();
+        writeGBuffer ? m_quantaPipelineStateGBuffer.Get() : (hdrTarget ? m_quantaPipelineStateHdr.Get() : m_quantaPipelineState.Get());
     XMMATRIX mView = camera.GetViewMatrix(); XMMATRIX mProj = camera.GetProjectionMatrix();
 
     // Both matrices go across transposed, because the shaders transform with
     // row vectors (mul(v, M)) against HLSL's column-major packing. Sending one
     // transposed and the other not is a silent way to get a shadow lookup that
     // lands nowhere near the surface being shaded.
-    GlobalBufferData globalData = {}; globalData.viewProj = XMMatrixTranspose(mView * mProj); globalData.lightSpaceMatrix = XMMatrixTranspose(lightSpaceMatrix); globalData.lightDir = activeLightDir; globalData.lightIntensity = activeIntensity; globalData.cameraPos = camera.GetPosition();
+    GlobalBufferData globalData = {}; globalData.viewProj = XMMatrixTranspose(mView * mProj); globalData.lightSpaceMatrix = XMMatrixTranspose(lightSpaceMatrix); XMStoreFloat3(&globalData.lightDir, XMVector3Normalize(XMLoadFloat3(&activeLightDir))); globalData.lightIntensity = activeIntensity; globalData.cameraPos = camera.GetPosition();
     const bool shadowsBound = (m_shadowSrvHandle.ptr != 0) && (m_shadowUvTexelSize > 0.0f);
-    globalData.shadowParams = XMFLOAT4(m_shadowUvTexelSize, m_shadowWorldTexelSize, shadowsBound ? 1.0f : 0.0f, 0.0f);
+    globalData.shadowParams = XMFLOAT4(m_shadowUvTexelSize, m_shadowWorldTexelSize, shadowsBound && !m_raytracedShadows ? 1.0f : 0.0f, 0.0f);
+    globalData.lightColor = m_lightColor;
+    globalData.skyZenith = m_skyZenith;
+    globalData.skyHorizon = m_skyHorizon;
+    globalData.environmentParams = XMFLOAT4(m_environmentIndex < 1024 ? float(m_environmentIndex) : -1.0f,
+        m_environmentMaxMip, hdrTarget ? 1.0f : 0.0f, hdrTarget ? m_raytracedReflectionBlend : 0.0f);
     memcpy(m_mappedGlobalCB[frameIndex], &globalData, sizeof(GlobalBufferData));
 
     MaterialConstants mat = {}; mat.materialColor = XMFLOAT4(1, 1, 1, 1); mat.metallic = 0.5f; mat.roughness = 0.5f; mat.albedoIndex = texWhite->GetBindlessIndex(); mat.normalIndex = texNormal->GetBindlessIndex(); mat.metallicIndex = texBlack->GetBindlessIndex(); mat.roughnessIndex = texBlack->GetBindlessIndex();
@@ -255,14 +262,17 @@ void QuantaMeshPass::Render(ID3D12GraphicsCommandList* commandList, ID3D12Device
 
     for (auto& pair : meshGroups) {
         Mesh* mesh = pair.first; auto& instances = pair.second;
+        if (globalObjectIndex >= 10000) break;
+        if (instances.size() > 10000 - globalObjectIndex) instances.resize(10000 - globalObjectIndex);
 
         for (size_t i = 0; i < instances.size(); i++) {
             const GameObject* obj = instances[i];
             uint32_t index = globalObjectIndex + (uint32_t)i;
             Texture* albedoTexture = ResolveObjectTexture(*obj, &GameObject::overrideAlbedo, &Asset::albedoMap, &Material::albedoTexture, texWhite);
             Texture* normalTexture = ResolveObjectTexture(*obj, &GameObject::overrideNormal, &Asset::normalMap, &Material::normalTexture, texNormal);
-            Texture* metallicTexture = ResolveObjectTexture(*obj, &GameObject::overrideMetallic, &Asset::metallicMap, nullptr, texBlack);
+            Texture* metallicTexture = ResolveObjectTexture(*obj, &GameObject::overrideMetallic, &Asset::metallicMap, &Material::metallicTexture, nullptr);
             Texture* roughnessTexture = ResolveObjectTexture(*obj, &GameObject::overrideRoughness, &Asset::roughnessMap, &Material::roughnessTexture, texWhite);
+            Texture* aoTexture = ResolveObjectTexture(*obj, &GameObject::overrideAO, &Asset::aoMap, nullptr, texWhite);
             XMFLOAT4 resolvedColor = obj->color;
             if (obj->assignedMaterial) {
                 const XMFLOAT4& materialColor = obj->assignedMaterial->baseColor;
@@ -278,7 +288,7 @@ void QuantaMeshPass::Render(ID3D12GraphicsCommandList* commandList, ID3D12Device
             m_mappedObjectData[frameIndex][index].worldMatrix = XMMatrixTranspose(scale * rot * trans);
             m_mappedObjectData[frameIndex][index].colorOverride = resolvedColor;
             m_mappedObjectData[frameIndex][index].center = obj->position;
-            m_mappedObjectData[frameIndex][index].radius = max(obj->scale.x, max(obj->scale.y, obj->scale.z));
+            m_mappedObjectData[frameIndex][index].radius = max(fabsf(obj->scale.x), max(fabsf(obj->scale.y), fabsf(obj->scale.z)));
             // Only read when the mesh has no clusters, in which case this is
             // the whole mesh anyway.
             m_mappedObjectData[frameIndex][index].indexCount = mesh->GetBaseIndexCount();
@@ -286,14 +296,15 @@ void QuantaMeshPass::Render(ID3D12GraphicsCommandList* commandList, ID3D12Device
             m_mappedObjectData[frameIndex][index].baseVertexLocation = 0;
             m_mappedObjectData[frameIndex][index].albedoIndex = albedoTexture ? albedoTexture->GetBindlessIndex() : texWhite->GetBindlessIndex();
             m_mappedObjectData[frameIndex][index].normalIndex = normalTexture ? normalTexture->GetBindlessIndex() : texNormal->GetBindlessIndex();
-            m_mappedObjectData[frameIndex][index].metallicIndex = metallicTexture ? metallicTexture->GetBindlessIndex() : texBlack->GetBindlessIndex();
+            m_mappedObjectData[frameIndex][index].metallicIndex = metallicTexture ? metallicTexture->GetBindlessIndex() : texWhite->GetBindlessIndex();
             m_mappedObjectData[frameIndex][index].roughnessIndex = roughnessTexture ? roughnessTexture->GetBindlessIndex() : texWhite->GetBindlessIndex();
-            m_mappedObjectData[frameIndex][index].roughnessScale = obj->roughness;
+            m_mappedObjectData[frameIndex][index].roughnessScale = std::clamp(obj->roughness * (obj->assignedMaterial ? obj->assignedMaterial->roughnessFactor : 1.0f), 0.0f, 1.0f);
             const bool showMeshlets = obj->asset != nullptr && obj->asset->useVirtualGeometry && obj->asset->debugVisualizer;
             m_mappedObjectData[frameIndex][index].debugMeshletSize = showMeshlets ? kMeshletMaxPrimitives : 0;
-            for (uint32_t& pad : m_mappedObjectData[frameIndex][index].padding) {
-                pad = 0;
-            }
+            auto& data = m_mappedObjectData[frameIndex][index];
+            data.metallicScale = metallicTexture ? 1.0f : (obj->assignedMaterial ? obj->assignedMaterial->metallicFactor : (obj->asset ? obj->asset->metallicFactor : 0.0f));
+            data.aoIndex = aoTexture->GetBindlessIndex();
+            data.padding = 0;
         }
 
         uint32_t instanceCount = (uint32_t)instances.size();

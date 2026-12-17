@@ -72,7 +72,7 @@ inline HRESULT CompileShaderFromFile(const wchar_t* relativeShaderPath, const D3
                                      ID3DInclude* includeHandler, LPCSTR entryPoint, LPCSTR target,
                                      UINT flags1, UINT flags2, ID3DBlob** code, ID3DBlob** errorMsgs) {
     const std::wstring resolvedPath = ResolveShaderPath(relativeShaderPath);
-    return D3DCompileFromFile(resolvedPath.c_str(), defines, includeHandler, entryPoint, target,
+    return D3DCompileFromFile(resolvedPath.c_str(), defines, includeHandler ? includeHandler : D3D_COMPILE_STANDARD_FILE_INCLUDE, entryPoint, target,
                               flags1, flags2, code, errorMsgs);
 }
 }

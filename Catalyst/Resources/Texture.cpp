@@ -15,7 +15,7 @@ void Texture::Load(const std::string& filename, ID3D12Device* device, ID3D12Comm
 
 void Texture::Load(const std::wstring& filename, ID3D12Device* device, ID3D12CommandQueue* commandQueue) {
     DirectX::ScratchImage image;
-    HRESULT hr = DirectX::LoadFromWICFile(filename.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, image);
+    HRESULT hr = DirectX::LoadFromWICFile(filename.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, image);
     
     if (FAILED(hr)) {
         throw std::runtime_error("Failed to load texture file.");

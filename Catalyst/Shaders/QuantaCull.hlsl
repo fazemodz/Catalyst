@@ -35,7 +35,9 @@ struct ObjectData {
     uint roughnessIndex;
     float roughnessScale;
     uint debugMeshletSize;
-    uint padding[3];
+    float metallicScale;
+    uint aoIndex;
+    uint padding;
 };
 
 // Mirrors MeshCluster in Mesh.h. 96 bytes.

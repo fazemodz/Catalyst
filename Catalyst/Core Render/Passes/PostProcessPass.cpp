@@ -19,8 +19,8 @@ void PostProcessPass::OnResize(ID3D12Device* device, int width, int height) {
 }
 
 void PostProcessPass::CreateOffscreenRenderTarget(ID3D12Device* device, int width, int height) {
-    if (!m_hdrRtvHeap) { D3D12_DESCRIPTOR_HEAP_DESC rtvDesc = {}; rtvDesc.NumDescriptors = 1; rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; ThrowIfFailed(device->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(&m_hdrRtvHeap))); }
-    if (!m_hdrSrvHeap) { D3D12_DESCRIPTOR_HEAP_DESC srvDesc = {}; srvDesc.NumDescriptors = 3; srvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; srvDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE; ThrowIfFailed(device->CreateDescriptorHeap(&srvDesc, IID_PPV_ARGS(&m_hdrSrvHeap))); }
+    if (!m_hdrRtvHeap) { D3D12_DESCRIPTOR_HEAP_DESC rtvDesc = {}; rtvDesc.NumDescriptors = 2; rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; ThrowIfFailed(device->CreateDescriptorHeap(&rtvDesc, IID_PPV_ARGS(&m_hdrRtvHeap))); }
+    if (!m_hdrSrvHeap) { D3D12_DESCRIPTOR_HEAP_DESC srvDesc = {}; srvDesc.NumDescriptors = 4; srvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; srvDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE; ThrowIfFailed(device->CreateDescriptorHeap(&srvDesc, IID_PPV_ARGS(&m_hdrSrvHeap))); }
     
     m_hdrRenderTarget.Reset();
     D3D12_RESOURCE_DESC desc = {}; desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; desc.Width = width; desc.Height = height; desc.DepthOrArraySize = 1; desc.MipLevels = 1; desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; desc.SampleDesc.Count = 1; desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -30,6 +30,23 @@ void PostProcessPass::CreateOffscreenRenderTarget(ID3D12Device* device, int widt
     device->CreateRenderTargetView(m_hdrRenderTarget.Get(), nullptr, m_hdrRtvHeap->GetCPUDescriptorHandleForHeapStart());
     D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {}; srvDesc.Format = desc.Format; srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; srvDesc.Texture2D.MipLevels = 1;
     device->CreateShaderResourceView(m_hdrRenderTarget.Get(), &srvDesc, m_hdrSrvHeap->GetCPUDescriptorHandleForHeapStart());
+    m_indirectTarget.Reset();
+    ThrowIfFailed(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &desc,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clearVal, IID_PPV_ARGS(&m_indirectTarget)));
+    m_indirectRtv = m_hdrRtvHeap->GetCPUDescriptorHandleForHeapStart();
+    m_indirectRtv.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    device->CreateRenderTargetView(m_indirectTarget.Get(), nullptr, m_indirectRtv);
+    auto indirectSrv = m_hdrSrvHeap->GetCPUDescriptorHandleForHeapStart();
+    const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    // Populate inactive DXR slots with valid null SRVs as well.
+    for (UINT i = 1; i <= 2; ++i) {
+        auto nullSrv = indirectSrv;
+        nullSrv.ptr += i * stride;
+        device->CreateShaderResourceView(nullptr, &srvDesc, nullSrv);
+    }
+    m_hasRaytracingInputs = false;
+    indirectSrv.ptr += 3 * stride;
+    device->CreateShaderResourceView(m_indirectTarget.Get(), &srvDesc, indirectSrv);
 }
 
 void PostProcessPass::CreatePipeline(ID3D12Device* device) {
@@ -41,7 +58,7 @@ void PostProcessPass::CreatePipeline(ID3D12Device* device) {
 
     D3D12_ROOT_PARAMETER rp[2] = {};
     D3D12_DESCRIPTOR_RANGE range = {};
-    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; range.NumDescriptors = 3; range.BaseShaderRegister = 0; range.RegisterSpace = 0; range.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; range.NumDescriptors = 4; range.BaseShaderRegister = 0; range.RegisterSpace = 0; range.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; rp[0].DescriptorTable.NumDescriptorRanges = 1; rp[0].DescriptorTable.pDescriptorRanges = &range; rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; rp[1].Constants.ShaderRegister = 0; rp[1].Constants.RegisterSpace = 0; rp[1].Constants.Num32BitValues = 16; rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_STATIC_SAMPLER_DESC sampler = {}; sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT; sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP; sampler.ShaderRegister = 0; sampler.RegisterSpace = 0; sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -55,15 +72,18 @@ void PostProcessPass::CreatePipeline(ID3D12Device* device) {
 }
 
 void PostProcessPass::TransitionToRTV(ID3D12GraphicsCommandList* commandList) {
-    D3D12_RESOURCE_BARRIER b = { D3D12_RESOURCE_BARRIER_TYPE_TRANSITION }; b.Transition.pResource = m_hdrRenderTarget.Get(); b.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE; b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET; commandList->ResourceBarrier(1, &b);
+    D3D12_RESOURCE_BARRIER b = { D3D12_RESOURCE_BARRIER_TYPE_TRANSITION }; b.Transition.pResource = m_hdrRenderTarget.Get(); b.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE; b.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET; b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; commandList->ResourceBarrier(1, &b);
+    b.Transition.pResource = m_indirectTarget.Get(); commandList->ResourceBarrier(1, &b);
 }
 
 void PostProcessPass::TransitionToSRV(ID3D12GraphicsCommandList* commandList) {
-    D3D12_RESOURCE_BARRIER b = { D3D12_RESOURCE_BARRIER_TYPE_TRANSITION }; b.Transition.pResource = m_hdrRenderTarget.Get(); b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE; commandList->ResourceBarrier(1, &b);
+    D3D12_RESOURCE_BARRIER b = { D3D12_RESOURCE_BARRIER_TYPE_TRANSITION }; b.Transition.pResource = m_hdrRenderTarget.Get(); b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE; b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; commandList->ResourceBarrier(1, &b);
+    b.Transition.pResource = m_indirectTarget.Get(); commandList->ResourceBarrier(1, &b);
 }
 
 void PostProcessPass::Clear(ID3D12GraphicsCommandList* commandList) {
     const float clearHDR[] = { 0.0f, 0.0f, 0.0f, 1.0f }; commandList->ClearRenderTargetView(GetRTV(), clearHDR, 0, nullptr);
+    commandList->ClearRenderTargetView(GetIndirectRTV(), clearHDR, 0, nullptr);
 }
 
 void PostProcessPass::SetRaytracingInputs(ID3D12Device* device, ID3D12Resource* shadowMask, ID3D12Resource* reflections) {
@@ -100,7 +120,7 @@ void PostProcessPass::Render(ID3D12GraphicsCommandList* commandList, const Camer
     auto lerp = [](float a, float b, float t) { return a + t * (b - a); };
 
     for (const auto& obj : gameObjects) {
-        if (obj.type == ObjectType::PostProcessVolume) {
+        if (obj.enabled && obj.type == ObjectType::PostProcessVolume) {
             XMMATRIX mScale = XMMatrixScaling(obj.scale.x, obj.scale.y, obj.scale.z); XMMATRIX mRot = XMMatrixRotationRollPitchYaw(obj.rotation.x, obj.rotation.y, obj.rotation.z); XMMATRIX mTrans = XMMatrixTranslation(obj.position.x, obj.position.y, obj.position.z);
             XMMATRIX world = mScale * mRot * mTrans; XMVECTOR det; XMMATRIX invWorld = XMMatrixInverse(&det, world);
             XMVECTOR localCamPos = XMVector3TransformCoord(camPosVec, invWorld); XMFLOAT3 localCam; XMStoreFloat3(&localCam, localCamPos);

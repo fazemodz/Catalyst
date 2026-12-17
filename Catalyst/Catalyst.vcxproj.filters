@@ -54,37 +54,10 @@
     <ClCompile Include="main.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Window Creation\Window.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Lib/imgui/imgui.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Lib/imgui/imgui_draw.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Lib/imgui/imgui_tables.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Lib/imgui/imgui_widgets.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Lib/imgui/backends\imgui_impl_dx12.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Lib/imgui/backends\imgui_impl_win32.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="Scene\Camera.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Scene\GameObject.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="UI\UIManager.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
-    <ClCompile Include="Lib\imgui\ImGuizmo.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Core Render\BindlessManager.cpp">
@@ -144,7 +117,7 @@
     <ClCompile Include="Scene\Asset.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="UI\Theme.cpp">
+    <ClCompile Include="Scene\AssetDatabase.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="Core Render\Passes\AssetPreviewPass.cpp">
@@ -207,9 +180,6 @@
     <ClCompile Include="Core Render\Passes\SkyboxPass.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="Lib\Json.cpp">
-      <Filter>Source Files</Filter>
-    </ClCompile>
     <ClCompile Include="..\Lib\ProjectFields.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -229,6 +199,30 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="UI\UIContext_Widgets.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Core Render\Passes\RaytracePass.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Lib\Json.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\EditorSettings.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\EditorUISettings.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\XML\UIXMLParser.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\XML\UIXMLStyleSheet.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="UI\XML\UIXMLRuntime.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="..\Lib\tinyxml2\tinyxml2.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>
@@ -276,9 +270,6 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UI\UIManager.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-    <ClInclude Include="Lib\imgui\ImGuizmo.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Core Render\BindlessManager.h">
@@ -341,6 +332,9 @@
     <ClInclude Include="Scene\Asset.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="Scene\AssetDatabase.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="UI\Theme.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -371,9 +365,6 @@
     <ClInclude Include="Core Render\Passes\SkyboxPass.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="Lib\Json.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="..\Lib\ProjectFields.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -389,6 +380,24 @@
     <ClInclude Include="resource.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\Lib\Json.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Lib\imgui\ImGuizmo.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\XML\UIXMLParser.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\XML\UIXMLStyleSheet.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="UI\XML\UIXMLRuntime.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Lib\tinyxml2\tinyxml2.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <None Include="Shaders\shaders.hlsl" />
@@ -399,6 +408,8 @@
     <None Include="Shaders\QuantaCull.hlsl" />
     <None Include="packages.config" />
     <None Include="Shaders\UI.hlsl" />
+    <None Include="Shaders\Raytrace.hlsl" />
+    <None Include="Shaders\Raytrace.cso" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="Catalyst.rc">

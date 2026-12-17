@@ -654,6 +654,55 @@ std::wstring ResolveSceneReferencePath(const std::wstring& projectRoot, const st
     return resolved.lexically_normal().wstring();
 }
 
+// Saved references carry a GUID plus the path as it was when saved. The GUID
+// wins when it still resolves, so a renamed or moved file is found at its new
+// location; the path is the fallback for scenes saved before GUIDs existed and
+// for files outside the project's Assets folder.
+std::wstring ResolveGuidReferencePath(const std::wstring& projectRoot, const std::string& storedGuid, const std::string& storedPath) {
+    const AssetGuid guid = AssetGuid::Parse(storedGuid);
+    if (guid.IsValid()) {
+        const std::wstring currentPath = AssetDatabase::Get().PathForGuid(guid);
+        if (!currentPath.empty()) {
+            return currentPath;
+        }
+    }
+    return ResolveSceneReferencePath(projectRoot, storedPath);
+}
+
+struct PersistedReference {
+    AssetGuid guid;
+    std::wstring path;
+};
+
+// GUID and current path for a reference about to be saved. `knownGuid` is used
+// when the caller already has one; otherwise the GUID is looked up (and created)
+// from the in-memory path, which the database still resolves after an editor
+// rename this session.
+PersistedReference MakePersistedReference(const std::wstring& path, const AssetGuid& knownGuid = {}) {
+    PersistedReference reference{knownGuid, path};
+    if (path.empty() && !knownGuid.IsValid()) {
+        return reference;
+    }
+
+    AssetDatabase& assetDatabase = AssetDatabase::Get();
+    if (!reference.guid.IsValid()) {
+        reference.guid = assetDatabase.GuidForPath(path);
+    }
+    if (reference.guid.IsValid()) {
+        const std::wstring currentPath = assetDatabase.PathForGuid(reference.guid);
+        if (!currentPath.empty()) {
+            reference.path = currentPath;
+        }
+    }
+    return reference;
+}
+
+void OpenProjectAssetDatabase(const std::wstring& projectRoot) {
+    if (!projectRoot.empty()) {
+        AssetDatabase::Get().Open((fs::path(projectRoot) / L"Assets").wstring());
+    }
+}
+
 const char* ObjectTypeToString(ObjectType type) {
     switch (type) {
     case ObjectType::Light:
@@ -955,22 +1004,40 @@ std::string DXRenderer::BuildSceneDocument(const std::vector<GameObject>& object
     outFile << std::fixed << std::setprecision(6);
     outFile << "{\n";
     outFile << "  \"type\": \"CatalystScene\",\n";
-    outFile << "  \"version\": 4,\n";
+    outFile << "  \"version\": 5,\n";
     outFile << "  \"objects\": [\n";
+
+    OpenProjectAssetDatabase(projectRoot);
 
     for (size_t objectIndex = 0; objectIndex < objectsToSave.size(); ++objectIndex) {
         const GameObject& object = objectsToSave[objectIndex];
 
-        const std::wstring assetSourcePath =
-            (object.asset && !object.asset->sourcePath.empty())
-            ? MakeProjectRelativePath(projectRoot, DecodeStoredPath(object.asset->sourcePath))
-            : L"";
-        const std::wstring blueprintAssetPath =
-            object.blueprintAssetPath.empty()
-            ? L""
-            : MakeProjectRelativePath(projectRoot, object.blueprintAssetPath);
-        const std::wstring assignedMaterialPath =
-            object.assignedMaterial ? MakeProjectRelativePath(projectRoot, GetCachedMaterialPath(object.assignedMaterial)) : L"";
+        // File-backed assets are saved by GUID; the runtime id is only written
+        // for built-in primitives, which have no file.
+        const bool assetIsFileBacked = object.asset && !object.asset->sourcePath.empty();
+        PersistedReference assetReference;
+        if (assetIsFileBacked) {
+            assetReference = MakePersistedReference(DecodeStoredPath(object.asset->sourcePath), object.asset->guid);
+            if (assetReference.guid.IsValid()) {
+                object.asset->guid = assetReference.guid;
+                object.asset->sourcePath = WideToUtf8(assetReference.path);
+            }
+        }
+        const std::wstring assetSourcePath = MakeProjectRelativePath(projectRoot, assetReference.path);
+        const int savedAssetId = (object.asset && !assetIsFileBacked) ? object.asset->id : -1;
+
+        const PersistedReference blueprintReference = MakePersistedReference(object.blueprintAssetPath);
+        const std::wstring blueprintAssetPath = MakeProjectRelativePath(projectRoot, blueprintReference.path);
+
+        const PersistedReference materialReference =
+            object.assignedMaterial ? MakePersistedReference(GetCachedMaterialPath(object.assignedMaterial)) : PersistedReference{};
+        const std::wstring assignedMaterialPath = MakeProjectRelativePath(projectRoot, materialReference.path);
+
+        auto writeTextureOverride = [&](const char* key, Texture* texture, bool last) {
+            const PersistedReference reference = MakePersistedReference(GetCachedTexturePath(texture));
+            outFile << "        \"" << key << "\": \"" << Json::Escape(WideToUtf8(MakeProjectRelativePath(projectRoot, reference.path))) << "\",\n";
+            outFile << "        \"" << key << "Guid\": \"" << reference.guid.ToString() << "\"" << (last ? "" : ",") << "\n";
+        };
 
         outFile << "    {\n";
         outFile << "      \"name\": \"" << Json::Escape(object.name) << "\",\n";
@@ -982,10 +1049,12 @@ std::string DXRenderer::BuildSceneDocument(const std::vector<GameObject>& object
         outFile << "      \"id\": " << object.id << ",\n";
         outFile << "      \"parentId\": " << object.parentId << ",\n";
         outFile << "      \"inheritParentTransform\": " << (object.inheritParentTransform ? "true" : "false") << ",\n";
-        outFile << "      \"assetId\": " << (object.asset ? object.asset->id : -1) << ",\n";
+        outFile << "      \"assetId\": " << savedAssetId << ",\n";
+        outFile << "      \"assetGuid\": \"" << assetReference.guid.ToString() << "\",\n";
         outFile << "      \"assetName\": \"" << Json::Escape(object.asset ? object.asset->name : "") << "\",\n";
         outFile << "      \"assetSource\": \"" << Json::Escape(WideToUtf8(assetSourcePath)) << "\",\n";
         outFile << "      \"blueprintAsset\": \"" << Json::Escape(WideToUtf8(blueprintAssetPath)) << "\",\n";
+        outFile << "      \"blueprintAssetGuid\": \"" << blueprintReference.guid.ToString() << "\",\n";
         outFile << "      \"components\": [\n";
         for (size_t componentIndex = 0; componentIndex < object.nativeScriptComponents.size(); ++componentIndex) {
             const NativeScriptComponentDesc& component = object.nativeScriptComponents[componentIndex];
@@ -1023,12 +1092,13 @@ std::string DXRenderer::BuildSceneDocument(const std::vector<GameObject>& object
         Json::WriteFloat4(outFile, object.skyHorizonColor);
         outFile << ",\n";
         outFile << "      \"assignedMaterial\": \"" << Json::Escape(WideToUtf8(assignedMaterialPath)) << "\",\n";
+        outFile << "      \"assignedMaterialGuid\": \"" << materialReference.guid.ToString() << "\",\n";
         outFile << "      \"overrideTextures\": {\n";
-        outFile << "        \"albedo\": \"" << Json::Escape(WideToUtf8(MakeProjectRelativePath(projectRoot, GetCachedTexturePath(object.overrideAlbedo)))) << "\",\n";
-        outFile << "        \"normal\": \"" << Json::Escape(WideToUtf8(MakeProjectRelativePath(projectRoot, GetCachedTexturePath(object.overrideNormal)))) << "\",\n";
-        outFile << "        \"metallic\": \"" << Json::Escape(WideToUtf8(MakeProjectRelativePath(projectRoot, GetCachedTexturePath(object.overrideMetallic)))) << "\",\n";
-        outFile << "        \"roughness\": \"" << Json::Escape(WideToUtf8(MakeProjectRelativePath(projectRoot, GetCachedTexturePath(object.overrideRoughness)))) << "\",\n";
-        outFile << "        \"ao\": \"" << Json::Escape(WideToUtf8(MakeProjectRelativePath(projectRoot, GetCachedTexturePath(object.overrideAO)))) << "\"\n";
+        writeTextureOverride("albedo", object.overrideAlbedo, false);
+        writeTextureOverride("normal", object.overrideNormal, false);
+        writeTextureOverride("metallic", object.overrideMetallic, false);
+        writeTextureOverride("roughness", object.overrideRoughness, false);
+        writeTextureOverride("ao", object.overrideAO, true);
         outFile << "      },\n";
         outFile << "      \"lightIntensity\": " << object.lightIntensity << ",\n";
         outFile << "      \"postProcess\": {\n";
@@ -1090,13 +1160,16 @@ std::string DXRenderer::BuildMaterialDocument(const Material& material) const {
     std::ostringstream file;
     file << "{\n";
     file << "  \"type\": \"CatalystMaterial\",\n";
-    file << "  \"version\": 2,\n";
+    file << "  \"version\": 3,\n";
     file << "  \"baseColor\": ";
     Json::WriteFloat4(file, material.baseColor);
     file << ",\n";
+    file << "  \"metallicFactor\": " << material.metallicFactor << ",\n";
+    file << "  \"roughnessFactor\": " << material.roughnessFactor << ",\n";
     file << "  \"textures\": {\n";
     file << "    \"albedo\": \"" << Json::Escape(NormalizeLinkedMaterialPath(material.albedoPath)) << "\",\n";
     file << "    \"normal\": \"" << Json::Escape(NormalizeLinkedMaterialPath(material.normalPath)) << "\",\n";
+    file << "    \"metallic\": \"" << Json::Escape(NormalizeLinkedMaterialPath(material.metallicPath)) << "\",\n";
     file << "    \"roughness\": \"" << Json::Escape(NormalizeLinkedMaterialPath(material.roughnessPath)) << "\"\n";
     file << "  }\n";
     file << "}\n";
@@ -3647,6 +3720,7 @@ void DXRenderer::ResetSceneToDefaults() {
     Asset* cubeAsset = FindAssetById(0);
     if (cubeAsset) {
         GameObject skybox;
+        skybox.type = ObjectType::Skybox;
         skybox.name = "Sky Atmosphere";
         skybox.position = {0.0f, -9999.0f, 0.0f};
         skybox.scale = {1.0f, 1.0f, 1.0f};
@@ -3788,14 +3862,18 @@ bool DXRenderer::OpenSceneMap(const std::wstring& scenePath) {
     return LoadSceneFromMap(normalizedScenePath, projectRoot);
 }
 
-Asset* DXRenderer::ResolveSceneAsset(int assetId, const std::string& assetName, const std::wstring& assetSourcePath) {
+Asset* DXRenderer::ResolveSceneAsset(int assetId, const std::string& assetName, const std::wstring& assetSourcePath,
+                                     const AssetGuid& assetGuid) {
     if (!assetSourcePath.empty()) {
+        // The runtime id saved by older scenes is not applied to file-backed
+        // assets: ids were per-session counters, so a stale one could collide
+        // with an asset loaded earlier and make two assets share an id.
         if (Asset* existingAsset = FindAssetBySourcePath(assetSourcePath)) {
-            if (assetId >= 0) {
-                existingAsset->id = assetId;
-            }
             if (!assetName.empty()) {
                 existingAsset->name = assetName;
+            }
+            if (!existingAsset->guid.IsValid()) {
+                existingAsset->guid = assetGuid.IsValid() ? assetGuid : AssetDatabase::Get().GuidForPath(assetSourcePath);
             }
             return existingAsset;
         }
@@ -3804,7 +3882,8 @@ Asset* DXRenderer::ResolveSceneAsset(int assetId, const std::string& assetName, 
             try {
                 const MeshData meshData = ParseActorAssetForPreview(assetSourcePath);
                 if (!meshData.Vertices.empty() && !meshData.Indices.empty()) {
-                    const int resolvedAssetId = assetId >= 0 ? assetId : GetNextAvailableAssetId();
+                    const int resolvedAssetId =
+                        (assetId >= 0 && FindAssetById(assetId) == nullptr) ? assetId : GetNextAvailableAssetId();
                     const std::string meshKey = "SceneAsset_" + std::to_string(resolvedAssetId) + "_" + fs::path(assetSourcePath).stem().string();
 
                     Mesh* mesh = new Mesh(m_device.Get(), m_commandList.Get(),
@@ -3817,6 +3896,7 @@ Asset* DXRenderer::ResolveSceneAsset(int assetId, const std::string& assetName, 
 
                     auto sceneAsset = std::make_shared<Asset>();
                     sceneAsset->id = resolvedAssetId;
+                    sceneAsset->guid = assetGuid.IsValid() ? assetGuid : AssetDatabase::Get().GuidForPath(assetSourcePath);
                     sceneAsset->name = !assetName.empty() ? assetName : fs::path(assetSourcePath).stem().string();
                     sceneAsset->sourcePath = WideToUtf8(NormalizeAssetPath(assetSourcePath));
                     sceneAsset->type = AssetType::Mesh;
@@ -3830,6 +3910,13 @@ Asset* DXRenderer::ResolveSceneAsset(int assetId, const std::string& assetName, 
                 DebugLog(std::string("Catalyst asset restore failed for ") + WideToUtf8(assetSourcePath) + ": unknown exception.");
             }
         }
+    }
+
+    // A GUID that resolves to nothing means the file is really gone. Guessing
+    // by id or display name would silently swap in an unrelated mesh.
+    if (assetGuid.IsValid()) {
+        DebugLog("Catalyst asset " + assetGuid.ToString() + " (" + assetName + ") is missing from the project.");
+        return nullptr;
     }
 
     if (assetId >= 0) {
@@ -3900,6 +3987,7 @@ bool DXRenderer::SaveCurrentScene() {
 
 bool DXRenderer::LoadSceneFromMap(const std::wstring& scenePath, const std::wstring& projectRoot) {
     ClearProjectRuntimeAssets();
+    OpenProjectAssetDatabase(projectRoot);
 
     if (scenePath.empty() || !fs::exists(scenePath)) {
         ResetSceneToDefaults();
@@ -3962,9 +4050,14 @@ bool DXRenderer::LoadSceneFromMap(const std::wstring& scenePath, const std::wstr
         }
 
         const int assetId = Json::GetInt(serializedObject, "assetId", -1);
-        const std::wstring assetSourcePath = ResolveSceneReferencePath(projectRoot, Json::GetString(serializedObject, "assetSource"));
-        sceneObject.asset = ResolveSceneAsset(assetId, Json::GetString(serializedObject, "assetName"), assetSourcePath);
-        sceneObject.blueprintAssetPath = ResolveSceneReferencePath(projectRoot, Json::GetString(serializedObject, "blueprintAsset"));
+        const std::string assetGuidText = Json::GetString(serializedObject, "assetGuid");
+        const std::wstring assetSourcePath =
+            ResolveGuidReferencePath(projectRoot, assetGuidText, Json::GetString(serializedObject, "assetSource"));
+        sceneObject.asset = ResolveSceneAsset(assetId, Json::GetString(serializedObject, "assetName"), assetSourcePath,
+                                              AssetGuid::Parse(assetGuidText));
+        sceneObject.blueprintAssetPath = ResolveGuidReferencePath(projectRoot,
+                                                                  Json::GetString(serializedObject, "blueprintAssetGuid"),
+                                                                  Json::GetString(serializedObject, "blueprintAsset"));
         const Json::Value* componentsValue = Json::FindField(serializedObject, "components");
         if (componentsValue != nullptr && componentsValue->type == Json::ValueType::Array) {
             for (const Json::Value& componentValue : componentsValue->arrayValue) {
@@ -3991,18 +4084,25 @@ bool DXRenderer::LoadSceneFromMap(const std::wstring& scenePath, const std::wstr
             sceneObject.nativeScriptComponents.push_back(legacyComponent);
         }
 
-        const std::wstring materialPath = ResolveSceneReferencePath(projectRoot, Json::GetString(serializedObject, "assignedMaterial"));
+        const std::wstring materialPath = ResolveGuidReferencePath(projectRoot,
+                                                                   Json::GetString(serializedObject, "assignedMaterialGuid"),
+                                                                   Json::GetString(serializedObject, "assignedMaterial"));
         if (!materialPath.empty()) {
             sceneObject.assignedMaterial = LoadMaterialAsset(materialPath);
         }
 
         const Json::Value* overrideTextures = Json::FindField(serializedObject, "overrideTextures");
         if (overrideTextures && overrideTextures->type == Json::ValueType::Object) {
-            const std::wstring albedoPath = ResolveSceneReferencePath(projectRoot, Json::GetString(*overrideTextures, "albedo"));
-            const std::wstring normalPath = ResolveSceneReferencePath(projectRoot, Json::GetString(*overrideTextures, "normal"));
-            const std::wstring metallicPath = ResolveSceneReferencePath(projectRoot, Json::GetString(*overrideTextures, "metallic"));
-            const std::wstring roughnessPath = ResolveSceneReferencePath(projectRoot, Json::GetString(*overrideTextures, "roughness"));
-            const std::wstring aoPath = ResolveSceneReferencePath(projectRoot, Json::GetString(*overrideTextures, "ao"));
+            auto resolveOverride = [&](const char* key) {
+                return ResolveGuidReferencePath(projectRoot,
+                                                Json::GetString(*overrideTextures, (std::string(key) + "Guid").c_str()),
+                                                Json::GetString(*overrideTextures, key));
+            };
+            const std::wstring albedoPath = resolveOverride("albedo");
+            const std::wstring normalPath = resolveOverride("normal");
+            const std::wstring metallicPath = resolveOverride("metallic");
+            const std::wstring roughnessPath = resolveOverride("roughness");
+            const std::wstring aoPath = resolveOverride("ao");
 
             sceneObject.overrideAlbedo = albedoPath.empty() ? nullptr : LoadTextureAsset(albedoPath);
             sceneObject.overrideNormal = normalPath.empty() ? nullptr : LoadTextureAsset(normalPath);
@@ -4061,6 +4161,7 @@ bool DXRenderer::LoadSceneFromMap(const std::wstring& scenePath, const std::wstr
     if (!hasSky) {
         if (Asset* cubeAsset = FindAssetById(0)) {
             GameObject skybox;
+        skybox.type = ObjectType::Skybox;
             skybox.name            = "Sky Atmosphere";
             skybox.position        = {0.0f, -9999.0f, 0.0f};
             skybox.scale           = {1.0f, 1.0f, 1.0f};
@@ -4363,6 +4464,7 @@ void DXRenderer::LoadProjectSettingsFor(const std::wstring& projectFilePath) {
 void DXRenderer::SyncMaterialTextures(Material& material) {
     material.albedoTexture = material.albedoPath.empty() ? nullptr : LoadTextureAsset(material.ResolveLinkedTexturePath(material.albedoPath));
     material.normalTexture = material.normalPath.empty() ? nullptr : LoadTextureAsset(material.ResolveLinkedTexturePath(material.normalPath));
+    material.metallicTexture = material.metallicPath.empty() ? nullptr : LoadTextureAsset(material.ResolveLinkedTexturePath(material.metallicPath));
     material.roughnessTexture = material.roughnessPath.empty() ? nullptr : LoadTextureAsset(material.ResolveLinkedTexturePath(material.roughnessPath));
 }
 
@@ -5003,6 +5105,13 @@ void DXRenderer::Render() {
     ID3D12DescriptorHeap* heaps[] = { m_bindlessManager.GetHeap() }; 
     m_commandList->SetDescriptorHeaps(1, heaps);
 
+    m_quantaMeshPass.m_environmentIndex = g_skyboxSrvIndex;
+    m_quantaMeshPass.m_environmentMaxMip = m_skyboxPass.GetHDRResource() ? float(m_skyboxPass.GetHDRResource()->GetDesc().MipLevels - 1) : 0.0f;
+    m_quantaMeshPass.m_raytracedShadows = false;
+    m_quantaMeshPass.m_raytracedReflectionBlend = 0.0f;
+    m_quantaMeshPass.m_lightColor = {1, 1, 1, 1};
+    m_quantaMeshPass.m_skyZenith = {1, 1, 1, 1};
+    m_quantaMeshPass.m_skyHorizon = {1, 1, 1, 1};
     if (m_engineState == EngineState::Editor && !showBlueprintEditor) {
         if (showMaterialAssetViewer) {
             Mesh* previewMesh = m_materialEditorPreviewAsset->mesh;
@@ -5187,6 +5296,38 @@ void DXRenderer::Render() {
                 }
             }
 
+            const GameObject* skyObject = nullptr;
+            for (auto& o : m_gameObjects) {
+                if (o.enabled && (o.type == ObjectType::Skybox || o.name.find("Sky") != std::string::npos)) {
+                    skyObject = &o;
+                    break;
+                }
+            }
+            // Always render the skybox; fall back to neutral white when no sky
+            // object is present (e.g. legacy scenes or brand-new projects).
+            const XMFLOAT4 skyZenith  = skyObject ? skyObject->color           : XMFLOAT4{1.f, 1.f, 1.f, 1.f};
+            const XMFLOAT4 skyHorizon = skyObject ? skyObject->skyHorizonColor : XMFLOAT4{1.f, 1.f, 1.f, 1.f};
+            m_quantaMeshPass.m_skyZenith = skyZenith;
+            m_quantaMeshPass.m_skyHorizon = skyHorizon;
+            float sunIntensity = 1.0f;
+            m_sunDirection = {-0.72f, -0.62f, 0.31f};
+            for (const auto& object : m_gameObjects) {
+                if (!object.enabled || object.type != ObjectType::Light) continue;
+                const XMMATRIX rotation = XMMatrixRotationRollPitchYaw(object.rotation.x, object.rotation.y, object.rotation.z);
+                XMStoreFloat3(&m_sunDirection, XMVector3TransformNormal(XMVectorSet(0, 0, 1, 0), rotation));
+                sunIntensity = (std::max)(0.0f, object.lightIntensity);
+                m_quantaMeshPass.m_lightColor = object.color;
+                break; // one directional sun; matches the single shadow-map architecture
+            }
+            bool raytracingActive = m_raytracePass.IsAvailable() && m_projectSettings.raytraceEnabled;
+            if (raytracingActive) {
+                m_raytracePass.BuildAccelerationStructures(m_commandList.Get(), m_device.Get(), m_gameObjects, m_frameIndex);
+                raytracingActive = m_raytracePass.GetStats().instanceCount > 0;
+            }
+            m_quantaMeshPass.m_raytracedShadows = raytracingActive && m_projectSettings.raytraceShadowsEnabled;
+            m_quantaMeshPass.m_raytracedReflectionBlend = raytracingActive && m_projectSettings.raytraceReflectionsEnabled
+                ? std::clamp(m_projectSettings.raytraceReflectionIntensity, 0.0f, 1.0f) : 0.0f;
+
             // Depth-only pass for the sun, before anything binds the scene's
             // render targets. It leaves the shadow map in PIXEL_SHADER_RESOURCE
             // ready for the shading pass below.
@@ -5195,16 +5336,15 @@ void DXRenderer::Render() {
             m_postProcessPass.TransitionToRTV(m_commandList.Get());
             m_postProcessPass.Clear(m_commandList.Get());
 
-            const bool raytracingActive = m_raytracePass.IsAvailable();
             m_raytracePass.BeginGBuffer(m_commandList.Get());
 
             D3D12_CPU_DESCRIPTOR_HANDLE hdrRtv = m_postProcessPass.GetRTV();
-            D3D12_CPU_DESCRIPTOR_HANDLE sceneTargets[3] = { hdrRtv, {}, {} };
+            D3D12_CPU_DESCRIPTOR_HANDLE sceneTargets[4] = { hdrRtv, m_postProcessPass.GetIndirectRTV(), {}, {} };
             if (raytracingActive) {
-                sceneTargets[1] = m_raytracePass.GetGBufferRTV();
-                sceneTargets[2] = m_raytracePass.GetPositionRTV();
+                sceneTargets[2] = m_raytracePass.GetGBufferRTV();
+                sceneTargets[3] = m_raytracePass.GetPositionRTV();
             }
-            m_commandList->OMSetRenderTargets(raytracingActive ? 3 : 1, sceneTargets, FALSE, &dsv);
+            m_commandList->OMSetRenderTargets(raytracingActive ? 4 : 2, sceneTargets, FALSE, &dsv);
             ID3D12DescriptorHeap* sceneHeaps[] = { m_bindlessManager.GetHeap() };
             m_commandList->SetDescriptorHeaps(1, sceneHeaps);
 
@@ -5214,21 +5354,13 @@ void DXRenderer::Render() {
             // directly beneath the object that casts it, where nothing can see it.
             XMFLOAT3 lightDir = m_sunDirection;
             m_quantaMeshPass.Render(m_commandList.Get(), m_device.Get(), m_gameObjects, m_camera, static_cast<int>(viewW), static_cast<int>(viewH),
-                                    lightSpace, lightDir, 1.0f, nullptr, m_bindlessManager.GetHeap(),
+                                    lightSpace, lightDir, sunIntensity, nullptr, m_bindlessManager.GetHeap(),
                                     m_device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV),
-                                    m_frameIndex, raytracingActive, m_texWhite, m_texNormal, m_texBlack, m_primitives["Sphere"]);
+                                    m_frameIndex, raytracingActive, m_texWhite, m_texNormal, m_texBlack, m_primitives["Sphere"], true);
 
-            const GameObject* skyObject = nullptr;
-            for (auto& o : m_gameObjects) {
-                if (o.name.find("Sky") != std::string::npos) {
-                    skyObject = &o;
-                    break;
-                }
-            }
-            // Always render the skybox; fall back to neutral white when no sky
-            // object is present (e.g. legacy scenes or brand-new projects).
-            const XMFLOAT4 skyZenith  = skyObject ? skyObject->color           : XMFLOAT4{1.f, 1.f, 1.f, 1.f};
-            const XMFLOAT4 skyHorizon = skyObject ? skyObject->skyHorizonColor : XMFLOAT4{1.f, 1.f, 1.f, 1.f};
+            // Sky has a single-target PSO and must not overwrite geometry buffers.
+            m_commandList->OMSetRenderTargets(1, &hdrRtv, FALSE, &dsv);
+
             m_skyboxPass.Render(
                 m_commandList.Get(),
                 m_device.Get(),
@@ -5253,10 +5385,10 @@ void DXRenderer::Render() {
                 depthToRead.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
                 m_commandList->ResourceBarrier(1, &depthToRead);
 
-                m_raytracePass.BuildAccelerationStructures(m_commandList.Get(), m_device.Get(), m_gameObjects, m_frameIndex);
-
                 RaytracePass::TraceParams traceParams;
                 traceParams.lightDirection     = lightDir;
+                traceParams.lightColor = {m_quantaMeshPass.m_lightColor.x, m_quantaMeshPass.m_lightColor.y, m_quantaMeshPass.m_lightColor.z};
+                traceParams.lightIntensity = sunIntensity;
                 traceParams.skyZenith          = {skyZenith.x, skyZenith.y, skyZenith.z};
                 traceParams.skyHorizon         = {skyHorizon.x, skyHorizon.y, skyHorizon.z};
                 traceParams.surfaceBias        = m_projectSettings.raytraceSurfaceBias;
@@ -5271,7 +5403,7 @@ void DXRenderer::Render() {
                 traceParams.reflectionsEnabled = m_projectSettings.raytraceReflectionsEnabled;
                 traceParams.aoEnabled          = m_projectSettings.raytraceAoEnabled;
                 m_raytracePass.Render(m_commandList.Get(), m_device.Get(), m_camera, m_depthBuffer.Get(),
-                                      static_cast<int>(viewW), static_cast<int>(viewH), traceParams, m_frameIndex);
+                                      static_cast<int>(viewW), static_cast<int>(viewH), traceParams, m_frameIndex, m_skyboxPass.GetHDRResource());
 
                 D3D12_RESOURCE_BARRIER depthToWrite = depthToRead;
                 depthToWrite.Transition.StateBefore = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -5288,7 +5420,7 @@ void DXRenderer::Render() {
             m_commandList->RSSetScissorRects(1, &sceneScissor);
             m_postProcessPass.Render(m_commandList.Get(), m_camera, m_gameObjects, m_globalPP, m_width, m_height,
                                      static_cast<int>(viewW), static_cast<int>(viewH),
-                                     m_raytracePass.HasTracedThisFrame() && m_projectSettings.raytraceEnabled,
+                                     raytracingActive && m_raytracePass.HasTracedThisFrame(),
                                      m_projectSettings.raytraceShadowStrength,
                                      m_projectSettings.raytraceAoStrength);
             ID3D12DescriptorHeap* bindlessHeaps[] = { m_bindlessManager.GetHeap() };

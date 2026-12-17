@@ -145,6 +145,10 @@ void EditorUI::DrawMaterialBaseColor(DXRenderer* renderer, Material* material, c
     }
     y += 34.0f;
 
+    changed |= uiCtx.DragFloat("Metallic", material->metallicFactor, 0.005f, x, y, width, 24.0f); y += 28.0f;
+    changed |= uiCtx.DragFloat("Roughness", material->roughnessFactor, 0.005f, x, y, width, 24.0f); y += 32.0f;
+    material->metallicFactor = std::clamp(material->metallicFactor, 0.0f, 1.0f);
+    material->roughnessFactor = std::clamp(material->roughnessFactor, 0.0f, 1.0f);
     if (changed) {
         renderer->SaveMaterialAsset(*material, materialPath);
     }
@@ -245,6 +249,7 @@ void EditorUI::DrawMaterialTextureSlots(DXRenderer* renderer, HWND hwnd, Materia
     AssignTextureSlot("Base Color", 0, material->albedoPath, material->albedoTexture);
     AssignTextureSlot("Normal", 1, material->normalPath, material->normalTexture);
     AssignTextureSlot("Roughness", 2, material->roughnessPath, material->roughnessTexture);
+    AssignTextureSlot("Metallic", 3, material->metallicPath, material->metallicTexture);
 }
 
 void EditorUI::OpenTexturePicker(int slot, const std::wstring& materialPath, float anchorX, float anchorY) {
@@ -366,7 +371,8 @@ void EditorUI::DrawTexturePicker(DXRenderer* renderer, float w, float h) {
     const float contentW = popupW - 24.0f;
     const char* slotLabel =
         State.texturePickerSlot == 1 ? "Normal" :
-        State.texturePickerSlot == 2 ? "Roughness" : "Base Color";
+        State.texturePickerSlot == 2 ? "Roughness" :
+        State.texturePickerSlot == 3 ? "Metallic" : "Base Color";
 
     drawList.AddRectFilled(popupX, popupY, popupW, popupH, 0xFF232323);
     drawList.AddRectFilled(popupX, popupY, popupW, 30.0f, 0xFF181818);
@@ -492,6 +498,7 @@ void EditorUI::DrawTexturePicker(DXRenderer* renderer, float w, float h) {
         case 0: material->albedoPath = link; break;
         case 1: material->normalPath = link; break;
         case 2: material->roughnessPath = link; break;
+        case 3: material->metallicPath = link; break;
         default: break;
         }
         renderer->SaveMaterialAsset(*material, State.texturePickerMaterialPath);
@@ -856,6 +863,15 @@ void EditorUI::DrawMaterialAssetEditor(DXRenderer* renderer, float w, float h) {
         cursorY += 32.0f;
     };
 
+    const float detailsTop = cursorY;
+    const float detailsHeight = (std::max)(1.0f, h - detailsTop);
+    if (!closePromptOpen && !State.showTexturePicker && State.mx >= panelX && State.my >= detailsTop && State.my < h && g_InputManager) {
+        State.materialEditorDetailsScroll -= float(g_InputManager->GetMouseWheelDelta()) * 36.0f;
+    }
+    State.materialEditorDetailsScroll = std::clamp(State.materialEditorDetailsScroll, 0.0f,
+        (std::max)(0.0f, State.materialEditorDetailsHeight - detailsHeight));
+    cursorY -= State.materialEditorDetailsScroll;
+    drawList.PushClipRect(panelX, detailsTop, rightPanelW, detailsHeight);
     DrawSection("Base Color");
     DrawMaterialBaseColor(renderer, material, State.materialEditorPath, rowX, rowW, cursorY);
     cursorY += 10.0f;
@@ -886,6 +902,8 @@ void EditorUI::DrawMaterialAssetEditor(DXRenderer* renderer, float w, float h) {
     cursorY += 24.0f;
     drawList.AddText(fontMgr, "Roughness Map: " + DescribeLinkedAsset(material->roughnessPath), rowX, cursorY + 14.0f, 0xFFD8D8D8, rowW);
 
+    State.materialEditorDetailsHeight = cursorY + 32.0f + State.materialEditorDetailsScroll - detailsTop;
+    drawList.PopClipRect();
     drawList.AddRectFilled(viewportW - 1.0f, 0.0f, 1.0f, h, 0xFF000000);
     drawList.AddRectFilled(0.0f, editorTop - 1.0f, viewportW, 1.0f, 0x33000000);
 
